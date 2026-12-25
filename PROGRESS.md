@@ -1,6 +1,6 @@
 # HF Model Manager • handoff
 
-**Milestone 1 complete for review, 2026-12-25.** Started from main 22c7d5d. Preserved test.md. Created AGENTS.md first, reviewed current upstream implementations and official docs, recorded findings in RESEARCH.md and proposed behavior in DESIGN.md. No application code, container build or publication this task.
+**Milestone 1 complete for review, 2026-12-25.** Started from main 22c7d5d. Removed the test.md placeholder for review. Created AGENTS.md first, reviewed current upstream implementations and official docs, recorded findings in RESEARCH.md and proposed behavior in DESIGN.md. No application code, container build or publication this task.
 
 **Next task only: milestone 2.** Provision and verify Go 1.26 first (/usr/bin/go here rejected go version). Initialize the module and implement Hub search, branch/ref resolution, commit-pinned listing, analysis and selection with mocked HTTP tests. Start by reading AGENTS.md, this file and DESIGN.md. Stop after updating this log for Louis. No outstanding questions blocking that work.
 
