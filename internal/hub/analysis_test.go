@@ -165,3 +165,38 @@ func TestDiffusers(t *testing.T) {
 	exact(t, a, []string{"component:unet:fp16", "component:scheduler:default"}, "model_index.json", "unet/config.json", "unet/model.fp16.safetensors", "scheduler/scheduler_config.json")
 	exact(t, a, []string{"component:unet:bf16"}, "model_index.json", "unet/config.json", "unet/model.bf16.safetensors")
 }
+
+func TestOptionalCompanions(t *testing.T) {
+	const model = "model.safetensors"
+	sizes := map[string]int64{"demo.mp4": 450 << 20, "imatrix.dat": 30 << 20}
+	a, err := analyzeSized(t, map[string]string{"config.json": "{}"}, sizes, model, "README.md", "demo.mp4", "imatrix.dat")
+	if err != nil || len(a.Choices) != 1 {
+		t.Fatal(a, err)
+	}
+	exact(t, a, []string{model}, model, "config.json", "README.md")
+	extras := a.Choices[0].OptionalExtras
+	if len(extras) != 2 {
+		t.Fatal(extras)
+	}
+	for _, f := range extras {
+		if want, ok := sizes[f.Path]; !ok || f.Size != want {
+			t.Fatal(f)
+		}
+		delete(sizes, f.Path)
+	}
+	s, err := a.Select([]string{model}, []string{"imatrix.dat"})
+	if err != nil || len(s.Files) != 4 || s.Bytes != 30+(30<<20) {
+		t.Fatal(s, err)
+	}
+}
+
+func TestCompanionBoundaryAndMedia(t *testing.T) {
+	for _, p := range []string{"small.JPG", "a.webm", "b.wav", "c.tar.gz", "d.ZIP"} {
+		if !optionalCompanion(File{Path: p, Size: 1}) {
+			t.Errorf("auto-included %s", p)
+		}
+	}
+	if optionalCompanion(File{Path: "params.json", Size: 2 << 20}) || !optionalCompanion(File{Path: "params.json", Size: (2 << 20) + 1}) {
+		t.Error("expected inclusive 2 MiB limit")
+	}
+}

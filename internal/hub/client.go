@@ -65,19 +65,49 @@ func TrustedDeliveryURL(u *url.URL) bool {
 	return strings.HasSuffix(host, ".cdn.hf.co")
 }
 
-func (c *Client) get(ctx context.Context, route string, out any) (string, error) {
+type pageInfo struct{ Repo, Next string }
+
+func modelRoute(u *url.URL) (string, string) {
+	parts := strings.SplitN(strings.TrimPrefix(u.EscapedPath(), "/api/models/"), "/", 3)
+	if len(parts) != 3 || !strings.HasPrefix(u.Path, "/api/models/") {
+		return "", ""
+	}
+	name := parts[0] + "/" + parts[1]
+	if !repoID.MatchString(name) {
+		return "", ""
+	}
+	return name, parts[2]
+}
+
+func (c *Client) get(ctx context.Context, route string, out any) (pageInfo, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+route, nil)
 	if err != nil {
-		return "", err
+		return pageInfo{}, err
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
+	endpoint := req.URL
+	repoName, operation := modelRoute(endpoint)
 	client := *c.http
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) > 4 || r.URL.User != nil {
+			return errors.New("unexpected metadata redirect")
+		}
+		if strings.HasPrefix(req.URL.Path, "/api/") {
+			// Only the repository name may change. Retain recursion and cursor parameters.
+			name, op := modelRoute(r.URL)
+			if repoName == "" || name == "" || op != operation || r.URL.Scheme != req.URL.Scheme || r.URL.Host != req.URL.Host {
+				return errors.New("unexpected Hub API redirect")
+			}
+			r.URL.RawQuery = req.URL.RawQuery
+			endpoint = r.URL
+			repoName = name
+			return nil
+		}
 		repo, pinned, ok := strings.Cut(req.URL.Path, "/resolve/")
 		expected := "/api/resolve-cache/models" + repo + "/" + pinned
-		if !ok || len(via) > 4 || r.URL.User != nil {
+		if !ok {
 			return errors.New("unexpected metadata redirect")
 		}
 		if TrustedDeliveryURL(r.URL) {
@@ -95,34 +125,34 @@ func (c *Client) get(ctx context.Context, route string, out any) (string, error)
 		// net/http errors may contain signed redirect query strings.
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
-			return "", uerr.Err
+			return pageInfo{}, uerr.Err
 		}
-		return "", err
+		return pageInfo{}, err
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return "", &HTTPError{res.StatusCode, res.Header.Get("X-Error-Code") == "GatedRepo", res.Header.Get("Retry-After"), res.Header.Get("RateLimit")}
+		return pageInfo{}, &HTTPError{res.StatusCode, res.Header.Get("X-Error-Code") == "GatedRepo", res.Header.Get("Retry-After"), res.Header.Get("RateLimit")}
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxMetadata+1))
 	if err != nil {
-		return "", err
+		return pageInfo{}, err
 	}
 	if len(data) > maxMetadata {
-		return "", errors.New("Hub metadata too large")
+		return pageInfo{}, errors.New("Hub metadata too large")
 	}
 	if err = json.Unmarshal(data, out); err != nil {
-		return "", err
+		return pageInfo{}, err
 	}
 	match := nextLink.FindStringSubmatch(strings.Join(res.Header.Values("Link"), ","))
 	if match == nil {
-		return "", nil
+		return pageInfo{Repo: repoName}, nil
 	}
-	next, err := req.URL.Parse(match[1])
-	if err != nil || next.Scheme != req.URL.Scheme || next.Host != req.URL.Host || next.User != nil || next.EscapedPath() != req.URL.EscapedPath() || next.Query().Get("cursor") == "" {
-		return "", errors.New("invalid Hub pagination link")
+	next, err := endpoint.Parse(match[1])
+	if err != nil || next.Scheme != req.URL.Scheme || next.Host != req.URL.Host || next.User != nil || next.EscapedPath() != endpoint.EscapedPath() || next.Query().Get("cursor") == "" {
+		return pageInfo{}, errors.New("invalid Hub pagination link")
 	}
 	// Keep our own filters and SHA. Only take the cursor from the server.
-	return next.Query().Get("cursor"), nil
+	return pageInfo{Repo: repoName, Next: next.Query().Get("cursor")}, nil
 }
 
 type Model struct {
@@ -149,8 +179,8 @@ func (c *Client) Search(ctx context.Context, query, format, cursor string) (Resu
 		q.Set("cursor", cursor)
 	}
 	var r Results
-	var err error
-	r.Next, err = c.get(ctx, "/api/models?"+q.Encode(), &r.Models)
+	info, err := c.get(ctx, "/api/models?"+q.Encode(), &r.Models)
+	r.Next = info.Next
 	return r, err
 }
 
@@ -159,14 +189,18 @@ var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type Ref struct{ Name, Ref, TargetCommit string }
-type Refs struct{ Branches, Tags []Ref }
+type Refs struct {
+	Repo           string `json:"-"`
+	Branches, Tags []Ref
+}
 
 func (c *Client) Refs(ctx context.Context, repo string) (Refs, error) {
 	if !repoID.MatchString(repo) {
 		return Refs{}, errors.New("expected owner/model")
 	}
 	var refs Refs
-	_, err := c.get(ctx, "/api/models/"+repo+"/refs", &refs)
+	info, err := c.get(ctx, "/api/models/"+repo+"/refs", &refs)
+	refs.Repo = info.Repo
 	return refs, err
 }
 
@@ -181,15 +215,25 @@ func (c *Client) Resolve(ctx context.Context, repo, ref string) (Revision, error
 	if !repoID.MatchString(repo) || ref == "" || ref == "." || ref == ".." {
 		return Revision{}, errors.New("invalid repository or revision")
 	}
-	var r Revision
-	_, err := c.get(ctx, "/api/models/"+repo+"/revision/"+url.PathEscape(ref), &r)
+	var response struct {
+		Revision
+		ID string
+	}
+	info, err := c.get(ctx, "/api/models/"+repo+"/revision/"+url.PathEscape(ref), &response)
+	r := response.Revision
 	if err != nil {
 		return Revision{}, err
 	}
 	if !sha.MatchString(r.SHA) || (sha.MatchString(ref) && ref != r.SHA) {
 		return Revision{}, errors.New("invalid or mismatched commit")
 	}
-	r.Repo, r.Ref = repo, ref
+	r.Repo, r.Ref = info.Repo, ref
+	if response.ID != "" {
+		if !repoID.MatchString(response.ID) {
+			return Revision{}, errors.New("invalid canonical repository ID")
+		}
+		r.Repo = response.ID
+	}
 	return r, nil
 }
 
@@ -204,14 +248,19 @@ func safeName(p string) bool {
 }
 
 func (c *Client) Tree(ctx context.Context, r Revision) ([]File, error) {
+	return c.tree(ctx, &r)
+}
+
+// A repository can also move between revision resolution and tree listing.
+func (c *Client) tree(ctx context.Context, r *Revision) ([]File, error) {
 	if !repoID.MatchString(r.Repo) || !sha.MatchString(r.SHA) {
 		return nil, errors.New("tree requires a pinned revision")
 	}
-	route := "/api/models/" + r.Repo + "/tree/" + r.SHA + "?recursive=true"
+	route := func() string { return "/api/models/" + r.Repo + "/tree/" + r.SHA + "?recursive=true" }
 	var files []File
 	var total int64
 	paths, cursors := map[string]bool{}, map[string]bool{}
-	for page := route; ; {
+	for page := route(); ; {
 		var entries []struct {
 			Type, Path, OID, XetHash string
 			Size                     *int64
@@ -220,7 +269,7 @@ func (c *Client) Tree(ctx context.Context, r Revision) ([]File, error) {
 				Size int64
 			}
 		}
-		next, err := c.get(ctx, page, &entries)
+		info, err := c.get(ctx, page, &entries)
 		if err != nil {
 			return nil, err
 		}
@@ -248,6 +297,8 @@ func (c *Client) Tree(ctx context.Context, r Revision) ([]File, error) {
 			}
 			files = append(files, f)
 		}
+		r.Repo = info.Repo
+		next := info.Next
 		if next == "" {
 			return files, nil
 		}
@@ -255,6 +306,6 @@ func (c *Client) Tree(ctx context.Context, r Revision) ([]File, error) {
 			return nil, errors.New("repeated tree cursor")
 		}
 		cursors[next] = true
-		page = route + "&cursor=" + url.QueryEscape(next)
+		page = route() + "&cursor=" + url.QueryEscape(next)
 	}
 }

@@ -168,11 +168,20 @@ func TestRejectUnpinnedOrUnsafeTree(t *testing.T) {
 // Each fixture file costs ten bytes. Any attempted weight request fails the test.
 func analyze(t *testing.T, configs map[string]string, weights ...string) (Analysis, error) {
 	t.Helper()
+	return analyzeSized(t, configs, nil, weights...)
+}
+
+func analyzeSized(t *testing.T, configs map[string]string, sizes map[string]int64, weights ...string) (Analysis, error) {
+	t.Helper()
 	c := mock(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == tree {
 			var entries []map[string]any
 			for _, name := range append(sortedKeys(configs), weights...) {
-				entries = append(entries, map[string]any{"type": "file", "path": name, "oid": commit, "size": 10})
+				size, ok := sizes[name]
+				if !ok {
+					size = 10
+				}
+				entries = append(entries, map[string]any{"type": "file", "path": name, "oid": commit, "size": size})
 			}
 			json.NewEncoder(w).Encode(entries)
 			return
@@ -267,6 +276,77 @@ func TestMetadataDeliveryRedirects(t *testing.T) {
 				}
 			} else if err == nil {
 				t.Fatal("untrusted destination accepted")
+			}
+		})
+	}
+}
+
+func TestRenamedRepo(t *testing.T) {
+	const current = "new-owner/current"
+	const newAPI = "/api/models/" + current
+	const newTree = newAPI + "/tree/" + commit
+	c := mock(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case api + "/refs", api + "/revision/main", tree:
+			http.Redirect(w, r, newAPI+strings.TrimPrefix(r.URL.Path, api), http.StatusMovedPermanently)
+		case newAPI + "/refs":
+			fmt.Fprint(w, `{"branches":[{"name":"main"}]}`)
+		case newAPI + "/revision/main":
+			fmt.Fprintf(w, `{"sha":"%s","id":"%s"}`, commit, current)
+		case newTree:
+			if r.URL.Query().Get("recursive") != "true" {
+				t.Error("lost recursion")
+			}
+			switch r.URL.Query().Get("cursor") {
+			case "":
+				w.Header().Set("Link", "<"+newTree+"?cursor=two>; rel=next")
+				fmt.Fprintf(w, `[{"type":"file","size":2,"path":"config.json","oid":"%s"}]`, commit)
+			case "two":
+				fmt.Fprintf(w, `[{"type":"file","size":42,"path":"model.safetensors","oid":"%s"}]`, commit)
+			default:
+				t.Error(r.URL)
+			}
+		case "/" + current + "/resolve/" + commit + "/config.json":
+			fmt.Fprint(w, "{}")
+		default:
+			t.Error(r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	ctx := t.Context()
+	refs, err := c.Refs(ctx, repo)
+	if err != nil || refs.Repo != current || len(refs.Branches) != 1 {
+		t.Fatal(refs, err)
+	}
+	rev, err := c.Resolve(ctx, repo, "main")
+	if err != nil || rev.Repo != current || rev.SHA != commit {
+		t.Fatal(rev, err)
+	}
+	// Also exercise a tree listing started from an older catalog entry.
+	for _, name := range []string{current, repo} {
+		rev.Repo = name
+		a, err := c.Analyze(ctx, rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := a.Select([]string{"model.safetensors"}, nil)
+		if err != nil || s.Revision.Repo != current || s.Revision.SHA != commit || s.Bytes != 44 {
+			t.Fatal(s, err)
+		}
+	}
+}
+
+func TestRejectUnsafeAPIRedirects(t *testing.T) {
+	for _, target := range []string{"https://cdn-lfs.hf.co" + api + "/revision/main", api + "/revision/other", api + "/revision/main"} {
+		t.Run(target, func(t *testing.T) {
+			c := mock(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != api+"/revision/main" {
+					t.Errorf("followed changed operation: %s", r.URL)
+				}
+				http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+			})
+			if _, err := c.Resolve(t.Context(), repo, "main"); err == nil || !strings.Contains(err.Error(), "redirect") {
+				t.Fatal(err)
 			}
 		})
 	}

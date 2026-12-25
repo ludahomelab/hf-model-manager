@@ -10,7 +10,8 @@
 - Accept cursors only on the same origin and endpoint, then reconstruct the query to preserve the pinned commit and filters.
 - Return typed HTTP errors with retry headers so the durable queue can schedule retries without sleeping inside discovery.
 - Reject invalid tree hashes. Keep incomplete shard sets and invalid indexes visible with UnavailableReason and reject those choices in Select so unrelated models remain selectable.
-- Include every same-directory companion file for Transformers, MLX, GPTQ and AWQ to preserve custom processors, tokenizers and code. Exclude other weights and weight indexes. Display Python sources as ordinary files and never execute them.
+- Auto-include same-directory companions up to and including 2 MiB for Transformers, MLX, GPTQ and AWQ. Offer larger files and media or archives of any size as unticked OptionalExtras with byte sizes to prevent surprise transfers. Identify media by filename extension and MIME mapping without fetching contents. Pass chosen extras as explicit paths to Select. Exclude other weights and weight indexes. Display Python sources as ordinary files and never execute them.
+- Follow up to four same-origin model API redirects while preserving the operation, revision and pagination query. Store Selection.Revision.Repo in the catalog so renamed models use the current Hub ID.
 - Share TrustedDeliveryURL with the milestone 3 downloader so metadata and payloads use the same HTTPS LFS/Xet host rules. Strip bearer credentials and referrers on delivery redirects and retain the 8 MiB metadata cap.
 - Prefer matching safetensors exports within Diffusers variants to avoid selecting duplicate weights.
 
@@ -41,7 +42,7 @@
 
 ## Validation and open hardware checks
 
-Milestone 2 verified /home/agent/.local/bin/go 1.26.12 on linux/amd64. go test ./..., go vet ./..., go build ./... and go test -cover ./... passed (14 top-level tests, 92.8% statement coverage). PR #2 review fixes verified with mocked mixed Q4/Q8 sets, malformed and incomplete indexes, independent Diffusers variants, directory-specific companion files and allowed, oversized and rejected delivery redirects. Updated prior assertions for per-choice failures and directory scope. Used a local Go build cache. Mock HTTP covers filters, refs, pinning, redirects, pagination, exact picks, shard errors, 401/403 gates and 429 hints. Live checks were limited to public API shapes and config redirect headers. No model payload fetched or blocked domain encountered.
+Milestone 2 verified /home/agent/.local/bin/go 1.26.12 on linux/amd64. go test ./..., go vet ./..., go build ./... and go test -cover ./... passed (18 top-level tests, 93.1% statement coverage). PR #2 review fixes verified with mocked mixed Q4/Q8 sets, malformed and incomplete indexes, independent Diffusers variants, directory-specific companion files and allowed, oversized and rejected delivery redirects. Additional mocked tests cover optional 450 MiB demo.mp4 and 30 MiB imatrix.dat, small media, the inclusive size boundary, explicit opt-in, repository renames across paginated trees, redirect loops, changed revisions and foreign origins. Used a local Go build cache. Mock HTTP covers filters, refs, pinning, redirects, pagination, exact picks, shard errors, 401/403 gates and 429 hints. Live checks were limited to public API shapes and config redirect headers. No model payload fetched or blocked domain encountered.
 
 Limits for later work: estimates exclude KV cache and runtime costs. Unknown parameter counts remain unset (zero) when the Hub omits totals. Automatic choices use recognized filenames and component conventions. Review raw file picks for nonstandard layouts. No downloader, UI or automatic retries yet.
 

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"mime"
 	"path"
 	"regexp"
 	"slices"
@@ -145,9 +146,34 @@ func indexFiles(p string, sizes map[string]int64, read metadataReader) ([]string
 	return names, nil
 }
 
+const maxAutoCompanion = 2 << 20
+
+// Tree metadata provides filenames and sizes without fetching file contents.
+func optionalCompanion(f File) bool {
+	if f.Size > maxAutoCompanion {
+		return true
+	}
+	ext := strings.ToLower(path.Ext(f.Path))
+	kind, _, _ := strings.Cut(mime.TypeByExtension(ext), "/")
+	switch kind {
+	case "image", "video", "audio":
+		return true
+	}
+	// Minimal containers may have no system MIME database.
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg", ".svgz", ".tiff", ".tif", ".ico", ".avif", ".heic", ".heif", ".jxl", ".jp2", ".apng", ".psd",
+		".mp4", ".m4v", ".avi", ".mov", ".webm", ".mkv", ".mpeg", ".mpg", ".ogv", ".flv", ".wmv", ".3gp", ".m2ts",
+		".mp3", ".wav", ".flac", ".ogg", ".oga", ".m4a", ".opus", ".aac", ".aiff", ".wma", ".mid", ".midi",
+		".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst", ".lz", ".lz4", ".lzma", ".br", ".jar", ".whl", ".npz", ".iso", ".cab", ".ar", ".cpio", ".bz", ".z":
+		return true
+	}
+	return false
+}
+
 func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int64, read metadataReader) {
 	var regular []string
 	metadata := map[string][]string{}
+	extras := map[string][]File{}
 	dirs := map[string][]string{}
 	indexed := map[string]bool{}
 	var indexes []string
@@ -164,7 +190,12 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 		case weightIndex(p):
 			indexes = append(indexes, p)
 		case !otherExport(p) && !otherExport(strings.TrimSuffix(p, ".index.json")):
-			metadata[path.Dir(p)] = append(metadata[path.Dir(p)], p)
+			folder := path.Dir(p)
+			if optionalCompanion(f) {
+				extras[folder] = append(extras[folder], f)
+			} else {
+				metadata[folder] = append(metadata[folder], p)
+			}
 		}
 	}
 	add := func(id string, names []string, reason string) {
@@ -187,6 +218,7 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 			c.Paths = append(c.Paths, "adapter_config.json")
 		default:
 			c.Paths = append(c.Paths, metadata[path.Dir(id)]...)
+			c.OptionalExtras = extras[path.Dir(id)]
 		}
 		if reason == "" {
 			c.estimate(bytes)

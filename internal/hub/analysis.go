@@ -34,6 +34,7 @@ type Adapter struct {
 // Choice.ID is an exact file path or a component and variant pair.
 // Paths includes required metadata. Estimates apply only to weight bytes.
 type Choice struct {
+	OptionalExtras                              []File // Excluded from Paths unless explicitly picked via Select.
 	UnavailableReason                           string // Empty when selectable.
 	ID, Family, Component, Variant, Quant, Hint string
 	Paths                                       []string
@@ -88,7 +89,7 @@ func (a Analysis) Select(ids, explicit []string) (Selection, error) {
 
 // Analyze only reads the tree, small JSON configs and shard indexes.
 func (c *Client) Analyze(ctx context.Context, r Revision) (Analysis, error) {
-	files, err := c.Tree(ctx, r)
+	files, err := c.tree(ctx, &r)
 	if err != nil {
 		return Analysis{}, err
 	}
