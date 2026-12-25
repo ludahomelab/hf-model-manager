@@ -51,7 +51,20 @@ func (e *HTTPError) Error() string {
 
 var nextLink = regexp.MustCompile(`<([^>]+)>\s*;\s*rel="?next"?`)
 
-// Only metadata is read here. Hub config resolves can redirect to its resolve-cache.
+// TrustedDeliveryURL is the shared allowlist for metadata and future payload
+// transfers. Signed delivery URLs never need the Hub bearer credential.
+func TrustedDeliveryURL(u *url.URL) bool {
+	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch host {
+	case "cdn-lfs.huggingface.co", "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co", "cas-bridge.xethub.hf.co":
+		return true
+	}
+	return strings.HasSuffix(host, ".cdn.hf.co")
+}
+
 func (c *Client) get(ctx context.Context, route string, out any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+route, nil)
 	if err != nil {
@@ -64,13 +77,26 @@ func (c *Client) get(ctx context.Context, route string, out any) (string, error)
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		repo, pinned, ok := strings.Cut(req.URL.Path, "/resolve/")
 		expected := "/api/resolve-cache/models" + repo + "/" + pinned
-		if !ok || len(via) > 4 || r.URL.Scheme != req.URL.Scheme || r.URL.Host != req.URL.Host || r.URL.User != nil || r.URL.Path != expected {
+		if !ok || len(via) > 4 || r.URL.User != nil {
+			return errors.New("unexpected metadata redirect")
+		}
+		if TrustedDeliveryURL(r.URL) {
+			r.Header.Del("Authorization")
+			r.Header.Del("Referer")
+			return nil
+		}
+		if r.URL.Scheme != req.URL.Scheme || r.URL.Host != req.URL.Host || r.URL.Path != expected || via[len(via)-1].URL.Host != req.URL.Host {
 			return errors.New("unexpected metadata redirect")
 		}
 		return nil
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		// net/http errors may contain signed redirect query strings.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			return "", uerr.Err
+		}
 		return "", err
 	}
 	defer res.Body.Close()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -95,7 +96,7 @@ func TestBranchPinning(t *testing.T) {
 		t.Fatal(a, err)
 	}
 	s, err := a.Select([]string{"sub/model.safetensors"}, nil)
-	if err != nil || s.Revision.SHA != commit || s.Bytes != 47 {
+	if err != nil || s.Revision.SHA != commit || s.Bytes != 42 || len(s.Files) != 1 || s.Files[0].Path != "sub/model.safetensors" {
 		t.Fatal(s, err)
 	}
 }
@@ -207,5 +208,66 @@ func TestPinnedConfigRedirect(t *testing.T) {
 		if (err == nil) != (target == commit) {
 			t.Fatal(target, err)
 		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestMetadataDeliveryRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		target            string
+		allowed, oversize bool
+	}{
+		{"https://cdn-lfs.huggingface.co/config", true, false},
+		{"https://cas-bridge.xethub.hf.co/config", true, false},
+		{"https://us.aws.cdn.hf.co/config", true, false},
+		{"https://cdn-lfs.hf.co/config", true, true},
+		{"http://cdn-lfs.hf.co/config", false, false},
+		{"https://cdn-lfs.hf.co.bad.example/config", false, false},
+		{"https://cdn-lfs.hf.co:8443/config", false, false},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			c := New("mock")
+			delivered := false
+			c.http.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				res := &http.Response{StatusCode: 302, Header: make(http.Header), Body: http.NoBody, Request: r}
+				if r.URL.Host == "huggingface.co" {
+					if r.Header.Get("Authorization") != "Bearer mock" {
+						t.Fatal("missing hub credentials")
+					}
+					res.Header.Set("Location", tc.target)
+					return res, nil
+				}
+				delivered = true
+				if r.Header.Get("Authorization") != "" {
+					t.Fatal("leaked bearer")
+				}
+				body := `{"model_type":"bert"}`
+				if tc.oversize {
+					body += strings.Repeat(" ", maxMetadata)
+				}
+				res.StatusCode = 200
+				res.Body = io.NopCloser(strings.NewReader(body))
+				return res, nil
+			})
+			var cfg Transformer
+			_, err := c.get(t.Context(), resolve+"config.json", &cfg)
+			if delivered != tc.allowed {
+				t.Fatal("unexpected redirect behavior", err)
+			}
+			if tc.oversize {
+				if err == nil || !strings.Contains(err.Error(), "too large") {
+					t.Fatal(err)
+				}
+			} else if tc.allowed {
+				if err != nil || cfg.ModelType != "bert" {
+					t.Fatal(cfg, err)
+				}
+			} else if err == nil {
+				t.Fatal("untrusted destination accepted")
+			}
+		})
 	}
 }

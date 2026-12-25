@@ -42,9 +42,46 @@ func TestGGUF(t *testing.T) {
 	if s, err := a.Select(nil, []string{other}); err != nil || s.Bytes != 10 {
 		t.Fatal(s, err)
 	}
-	if _, err = analyze(t, nil, first); err == nil {
-		t.Fatal("accepted incomplete set")
+}
+
+func unavailable(t *testing.T, a Analysis, id string) {
+	t.Helper()
+	for _, choice := range a.Choices {
+		if choice.ID != id {
+			continue
+		}
+		if choice.UnavailableReason == "" {
+			t.Fatalf("missing reason for %s", id)
+		}
+		if _, err := a.Select([]string{id}, nil); err == nil || !strings.Contains(err.Error(), choice.UnavailableReason) {
+			t.Fatalf("expected selection rejection for %s, got %v", id, err)
+		}
+		return
 	}
+	t.Fatalf("missing choice %s", id)
+}
+
+func TestIncompleteQuantIsIsolated(t *testing.T) {
+	first := "model-Q4_K_M-00001-of-00002.gguf"
+	second := "model-Q4_K_M-00002-of-00002.gguf"
+	partial := "model-Q8_0-00002-of-00002.gguf"
+	a, err := analyze(t, nil, partial, second, first)
+	if err != nil || len(a.Choices) != 2 || a.Choices[0].Quant != "Q8_0" || a.Choices[1].Quant != "Q4_K_M" {
+		t.Fatal(a, err)
+	}
+	unavailable(t, a, partial)
+	exact(t, a, []string{first}, first, second)
+}
+
+func TestDirectoryMetadata(t *testing.T) {
+	weights := "mlx/model.safetensors"
+	want := []string{weights, "mlx/chat_template.json", "mlx/processor_config.json", "mlx/params.json", "mlx/tok.tiktoken", "mlx/modeling_custom.py", "mlx/configuration_custom.py", "mlx/notes.md"}
+	files := append(slices.Clone(want), "other.txt", "mlx/sub/file.txt", "mlx/other.bin", "mlx/other.onnx", "mlx/other.gguf")
+	a, err := analyze(t, map[string]string{"mlx/other.bin.index.json": `{"weight_map":{"a":"other.bin"}}`}, files...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact(t, a, []string{weights}, want...)
 }
 
 func TestTransformersIndex(t *testing.T) {
@@ -63,9 +100,28 @@ func TestTransformersIndex(t *testing.T) {
 		t.Fatal(a)
 	}
 	exact(t, a, []string{idx}, idx, "a.safetensors", "b.safetensors", "config.json", "tokenizer.json")
-	if _, err := analyze(t, cfg, "a.safetensors"); err == nil {
-		t.Fatal("missing indexed shard")
+	for _, body := range []string{cfg[idx], "{bad json", "{}"} {
+		cfg[idx] = body
+		partial, err := analyze(t, cfg, "a.safetensors", "pytorch_model.bin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		unavailable(t, partial, idx)
+		exact(t, partial, []string{"pytorch_model.bin"}, "pytorch_model.bin", "config.json", "tokenizer.json")
 	}
+}
+
+func TestBrokenComponentIsIsolated(t *testing.T) {
+	a, err := analyze(t, map[string]string{
+		"model_index.json":                       `{"unet":["diffusers","UNet"]}`,
+		"unet/model.fp16.safetensors.index.json": "{}",
+	}, "unet/model.bf16.safetensors", "unet/model-00001-of-00002.safetensors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable(t, a, "component:unet:fp16")
+	unavailable(t, a, "component:unet:default")
+	exact(t, a, []string{"component:unet:bf16"}, "model_index.json", "unet/model.bf16.safetensors")
 }
 
 func TestLoRA(t *testing.T) {

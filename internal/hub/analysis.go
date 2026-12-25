@@ -34,6 +34,7 @@ type Adapter struct {
 // Choice.ID is an exact file path or a component and variant pair.
 // Paths includes required metadata. Estimates apply only to weight bytes.
 type Choice struct {
+	UnavailableReason                           string // Empty when selectable.
 	ID, Family, Component, Variant, Quant, Hint string
 	Paths                                       []string
 	EstimateBytes                               int64
@@ -63,6 +64,9 @@ func (a Analysis) Select(ids, explicit []string) (Selection, error) {
 		i := slices.IndexFunc(a.Choices, func(c Choice) bool { return c.ID == id })
 		if i < 0 {
 			return Selection{}, fmt.Errorf("unknown choice %q", id)
+		}
+		if reason := a.Choices[i].UnavailableReason; reason != "" {
+			return Selection{}, fmt.Errorf("choice %q unavailable: %s", id, reason)
 		}
 		for _, p := range a.Choices[i].Paths {
 			wanted[p] = true
@@ -181,7 +185,8 @@ func (c *Client) Analyze(ctx context.Context, r Revision) (Analysis, error) {
 			}
 		}
 	}
-	if err := a.buildChoices(components, sizes, read); err != nil {
+	a.buildChoices(components, sizes, read)
+	if err := ctx.Err(); err != nil {
 		return Analysis{}, err
 	}
 	return a, nil

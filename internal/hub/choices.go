@@ -36,50 +36,81 @@ func weight(name string) bool {
 	return false
 }
 
+// Exclude unsupported weight exports from companion files without offering
+// them as native Transformers or Diffusers choices.
+func otherExport(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".onnx", ".msgpack", ".h5", ".ot", ".ggml", ".sft", ".onnx_data", ".tflite", ".pb", ".ptl", ".ggjt":
+		return true
+	}
+	return false
+}
+
 func (c *Choice) estimate(bytes int64) {
 	c.EstimateBytes = bytes + (bytes+9)/10
 	c.EstimateLabel = "Estimated resident RAM or fully offloaded VRAM (weights + 10%, excludes KV cache and runtime)"
 }
 
-// Validate numbered sets before offering a partial model as a complete choice.
-func groups(names []string) ([][]string, error) {
-	var sets [][]string
+type weightSet struct {
+	paths  []string
+	reason string
+}
+
+// Partition first so a broken series cannot suppress unrelated choices.
+// Allocate only for observed files, never for untrusted declared counts.
+func groups(names []string) []weightSet {
+	var sets []weightSet
 	byStem := map[string]int{}
-	remaining := len(names)
 	for _, p := range names {
 		m := shard.FindStringSubmatch(p)
 		if m == nil {
-			remaining--
-			sets = append(sets, []string{p})
+			sets = append(sets, weightSet{paths: []string{p}})
 			continue
-		}
-		pos, _ := strconv.Atoi(m[2])
-		count, _ := strconv.Atoi(m[3])
-		if pos < 1 || pos > count || count > len(names) {
-			return nil, fmt.Errorf("incomplete shard set for %s", p)
 		}
 		key := m[1] + m[4]
 		i, ok := byStem[key]
 		if !ok {
-			if count > remaining {
-				return nil, fmt.Errorf("missing shards for %s", p)
-			}
-			remaining -= count
 			i = len(sets)
 			byStem[key] = i
-			sets = append(sets, make([]string, count))
+			sets = append(sets, weightSet{})
 		}
-		if len(sets[i]) != count || sets[i][pos-1] != "" {
-			return nil, fmt.Errorf("inconsistent shards for %s", p)
-		}
-		sets[i][pos-1] = p
+		sets[i].paths = append(sets[i].paths, p)
 	}
-	for _, set := range sets {
-		if slices.Contains(set, "") {
-			return nil, fmt.Errorf("incomplete numbered shard set")
+	for i := range sets {
+		set := &sets[i]
+		slices.Sort(set.paths) // five-digit ordinals sort numerically
+		for j, p := range set.paths {
+			m := shard.FindStringSubmatch(p)
+			if m == nil {
+				continue
+			}
+			pos, _ := strconv.Atoi(m[2])
+			count, _ := strconv.Atoi(m[3])
+			if count != len(set.paths) {
+				set.reason = fmt.Sprintf("incomplete or inconsistent shard set for %s: found %d files, declared %d", p, len(set.paths), count)
+				break
+			}
+			if pos != j+1 {
+				set.reason = fmt.Sprintf("invalid shard position for %s: expected %d", p, j+1)
+				break
+			}
 		}
 	}
-	return sets, nil
+	return sets
+}
+
+func shardIssue(names []string) string {
+	for _, set := range groups(names) {
+		if set.reason != "" {
+			return set.reason
+		}
+	}
+	return ""
+}
+
+func weightIndex(name string) bool {
+	stem, _, ok := strings.Cut(path.Base(name), ".index.")
+	return ok && weight(stem) && strings.HasSuffix(name, ".json")
 }
 
 type metadataReader func(string, any) error
@@ -108,14 +139,15 @@ func indexFiles(p string, sizes map[string]int64, read metadataReader) ([]string
 		}
 	}
 	slices.Sort(names)
-	if _, err := groups(names); err != nil {
-		return nil, err
+	if reason := shardIssue(names); reason != "" {
+		return nil, fmt.Errorf("%s", reason)
 	}
 	return names, nil
 }
 
-func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int64, read metadataReader) error {
-	var regular, metadata []string
+func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int64, read metadataReader) {
+	var regular []string
+	metadata := map[string][]string{}
 	dirs := map[string][]string{}
 	indexed := map[string]bool{}
 	var indexes []string
@@ -129,22 +161,19 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 		switch {
 		case weight(p):
 			regular = append(regular, p)
-		case strings.HasSuffix(p, ".index.json") && weight(strings.TrimSuffix(p, ".index.json")):
+		case weightIndex(p):
 			indexes = append(indexes, p)
-		case !nested:
-			switch p {
-			case "config.json", "tokenizer.json", "tokenizer.model", "tokenizer_config.json", "vocab.json", "vocab.txt", "merges.txt", "special_tokens_map.json", "generation_config.json", "quantize_config.json", "added_tokens.json", "preprocessor_config.json", "chat_template.jinja":
-				metadata = append(metadata, p)
-			}
+		case !otherExport(p) && !otherExport(strings.TrimSuffix(p, ".index.json")):
+			metadata[path.Dir(p)] = append(metadata[path.Dir(p)], p)
 		}
 	}
-	add := func(id string, names []string) {
-		c := Choice{ID: id, Family: a.family(id), Paths: slices.Clone(names)}
+	add := func(id string, names []string, reason string) {
+		c := Choice{ID: id, Family: a.family(id), Paths: slices.Clone(names), UnavailableReason: reason}
 		var bytes int64
 		for _, p := range names {
 			bytes += sizes[p]
 		}
-		if id != names[0] {
+		if weightIndex(id) {
 			c.Paths = append(c.Paths, id)
 		}
 		switch {
@@ -157,35 +186,31 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 		case c.Family == "LoRA":
 			c.Paths = append(c.Paths, "adapter_config.json")
 		default:
-			c.Paths = append(c.Paths, metadata...)
+			c.Paths = append(c.Paths, metadata[path.Dir(id)]...)
 		}
-		c.estimate(bytes)
+		if reason == "" {
+			c.estimate(bytes)
+		}
 		a.Choices = append(a.Choices, c)
 	}
 	for _, p := range indexes {
 		names, err := indexFiles(p, sizes, read)
 		if err != nil {
-			return err
+			add(p, nil, err.Error())
+			continue
 		}
 		for _, name := range names {
 			indexed[name] = true
 		}
-		add(p, names)
+		add(p, names, "")
 	}
 	regular = slices.DeleteFunc(regular, func(p string) bool { return indexed[p] })
-	sets, err := groups(regular)
-	if err != nil {
-		return err
-	}
-	for _, set := range sets {
-		add(set[0], set)
+	for _, set := range groups(regular) {
+		add(set.paths[0], set.paths, set.reason)
 	}
 	for _, dir := range sortedKeys(dirs) {
-		if err := a.component(dir, dirs[dir], sizes, read); err != nil {
-			return err
-		}
+		a.component(dir, dirs[dir], sizes, read)
 	}
-	return nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -199,9 +224,10 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // Component metadata is shared across precisions. Prefer safetensors over
 // equivalent legacy binary exports for the same component and precision.
-func (a *Analysis) component(dir string, paths []string, sizes map[string]int64, read metadataReader) error {
+func (a *Analysis) component(dir string, paths []string, sizes map[string]int64, read metadataReader) {
 	shared := []string{"model_index.json"}
 	variants := map[string][]string{}
+	issues := map[string]string{}
 	for _, p := range paths {
 		v := "default"
 		if m := precision.FindStringSubmatch(path.Base(p)); m != nil {
@@ -210,10 +236,10 @@ func (a *Analysis) component(dir string, paths []string, sizes map[string]int64,
 		switch {
 		case weight(p):
 			variants[v] = append(variants[v], p)
-		case strings.Contains(p, ".index.") && strings.HasSuffix(p, ".json"):
+		case weightIndex(p):
 			names, err := indexFiles(p, sizes, read)
 			if err != nil {
-				return err
+				issues[v] = err.Error()
 			}
 			variants[v] = append(variants[v], p)
 			variants[v] = append(variants[v], names...)
@@ -223,7 +249,7 @@ func (a *Analysis) component(dir string, paths []string, sizes map[string]int64,
 	}
 	if len(variants) == 0 {
 		if len(shared) == 1 {
-			return nil
+			return
 		}
 		variants["default"] = nil
 	}
@@ -246,10 +272,9 @@ func (a *Analysis) component(dir string, paths []string, sizes map[string]int64,
 				weights = append(weights, n)
 			}
 		}
-		if _, err := groups(weights); err != nil {
-			return err
+		if issues[v] == "" {
+			issues[v] = shardIssue(weights)
 		}
-		a.Choices = append(a.Choices, Choice{ID: "component:" + dir + ":" + v, Family: "Diffusers", Component: dir, Variant: v, Paths: append(slices.Clone(shared), names...)})
+		a.Choices = append(a.Choices, Choice{UnavailableReason: issues[v], ID: "component:" + dir + ":" + v, Family: "Diffusers", Component: dir, Variant: v, Paths: append(slices.Clone(shared), names...)})
 	}
-	return nil
 }
