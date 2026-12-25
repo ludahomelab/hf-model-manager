@@ -1,10 +1,16 @@
 # HF Model Manager • handoff
 
-**Milestone 1 complete for review, 2026-12-25.** Started from main 22c7d5d. Removed the test.md placeholder for review. Created AGENTS.md first, reviewed current upstream implementations and official docs, recorded findings in RESEARCH.md and proposed behavior in DESIGN.md. No application code, container build or publication this task.
+**Milestone 2 complete for review.** Started from merged milestone 1 (eea6a2c). Recorded the six approved design revisions before code. Initialized the Go module and added internal/hub using the standard library. Search supports all, GGUF, MLX and safetensors. Refs, commit resolution, recursive trees, configs and shard indexes feed exact path selections for GGUF, Transformers, MLX, LoRA, GPTQ, AWQ and Diffusers. Selections carry the revision, digests and deduplicated byte total.
 
-**Next task only: milestone 2.** Provision and verify Go 1.26 first (/usr/bin/go here rejected go version). Initialize the module and implement Hub search, branch/ref resolution, commit-pinned listing, analysis and selection with mocked HTTP tests. Start by reading AGENTS.md, this file and DESIGN.md. Stop after updating this log for Louis. No outstanding questions blocking that work.
+**Next task only: milestone 3.** Implement the durable downloader, confirmed library initialization, mount checks, resumable sibling files, hash verification and publication. Use the installed Go 1.26 toolchain. Test against a mock Hub and disposable share, including restart and storage disappearance. Measure stream throughput as described in DESIGN.md, staying below 1 GB total. Do not build parallel ranged downloads without Louis’s approval. No blocking questions.
 
 ## Decision log
+
+- Standard library HTTP and httptest keep Hub discovery independent of a downloader and external dependencies.
+- Accept cursors only on the same origin and endpoint, then reconstruct the query to preserve the pinned commit and filters.
+- Return typed HTTP errors with retry headers so the durable queue can schedule retries without sleeping inside discovery.
+- Fail closed on invalid hashes, missing indexed members and incomplete numbered sets to prevent misleading plans.
+- Prefer matching safetensors exports within Diffusers variants to avoid selecting duplicate weights.
 
 - Benchmark single versus concurrent streams under 1 GB in milestone 3 before proposing parallel ranges. Out-of-order writes complicate btrfs compression and resume. Implementation requires separate approval.
 - Dashboard staged bytes, configurable day reminders, per-model and global discard and one Swap all staged confirmation limit wasted space and repeated approvals.
@@ -33,7 +39,11 @@
 
 ## Validation and open hardware checks
 
-28 research links checked successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. No executable test suite exists yet. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to Louis's LAN here.
+Milestone 2 verified /home/agent/.local/bin/go 1.26.12 on linux/amd64. go test ./..., go vet ./..., go build ./... and go test -cover ./... passed (10 top-level tests, 89.1% statement coverage). Used a temporary local Go build cache. Mock HTTP covers filters, refs, pinning, redirects, pagination, exact picks, shard errors, 401/403 gates and 429 hints. Live checks were limited to public API shapes and config redirect headers. No model payload fetched or blocked domain encountered.
+
+Limits for later work: estimates exclude KV cache and runtime costs. Unknown parameter counts remain unset (zero) when the Hub omits totals. Automatic choices use recognized filenames and component conventions. Review raw file picks for nonstandard layouts. No downloader, UI or automatic retries yet.
+
+Milestone 1 checked 28 research links checked successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. There was no test suite in milestone 1. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to Louis's LAN here.
 
 ## Remaining sequence and acceptance checks
 

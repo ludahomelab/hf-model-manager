@@ -1,0 +1,111 @@
+package hub
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+func exact(t *testing.T, a Analysis, ids []string, want ...string) {
+	t.Helper()
+	s, err := a.Select(ids, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range s.Files {
+		got = append(got, f.Path)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) || s.Bytes != int64(len(want)*10) {
+		t.Fatalf("got %v (%d bytes), want %v", got, s.Bytes, want)
+	}
+}
+
+func TestGGUF(t *testing.T) {
+	first := "q/model-Q4_K_M-00001-of-00002.gguf"
+	second := "q/model-Q4_K_M-00002-of-00002.gguf"
+	other := "model.IQ3_XS.gguf"
+	a, err := analyze(t, nil, second, other, first, "model-Q8_0.gguf", "mmproj-F16.gguf")
+	if err != nil || len(a.Choices) != 4 {
+		t.Fatal(a, err)
+	}
+	q := a.Choices[0]
+	if q.Family != "GGUF" || q.Quant != "Q4_K_M" || q.Hint == "" || q.EstimateBytes != 22 || !strings.Contains(q.EstimateLabel, "VRAM") || a.Choices[1].Quant != "IQ3_XS" {
+		t.Fatal(a.Choices)
+	}
+	exact(t, a, []string{first, other, first}, first, second, other)
+	if _, err = a.Select([]string{"Q4"}, nil); err == nil {
+		t.Fatal("accepted fuzzy choice")
+	}
+	if s, err := a.Select(nil, []string{other}); err != nil || s.Bytes != 10 {
+		t.Fatal(s, err)
+	}
+	if _, err = analyze(t, nil, first); err == nil {
+		t.Fatal("accepted incomplete set")
+	}
+}
+
+func TestTransformersIndex(t *testing.T) {
+	idx := "model.safetensors.index.json"
+	cfg := map[string]string{
+		"config.json":    `{"architectures":["Gemma"],"model_type":"gemma","text_config":{"max_position_embeddings":8192,"vocab_size":42}}`,
+		"tokenizer.json": "{}",
+		idx:              `{"weight_map":{"a":"a.safetensors","b":"b.safetensors","c":"a.safetensors"}}`,
+	}
+	a, err := analyze(t, cfg, "a.safetensors", "b.safetensors", "pytorch_model.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := a.Transformer
+	if m.Architectures[0] != "Gemma" || m.ModelType != "gemma" || m.Context != 8192 || m.Vocab != 42 || a.Choices[0].Family != "Transformers" {
+		t.Fatal(a)
+	}
+	exact(t, a, []string{idx}, idx, "a.safetensors", "b.safetensors", "config.json", "tokenizer.json")
+	if _, err := analyze(t, cfg, "a.safetensors"); err == nil {
+		t.Fatal("missing indexed shard")
+	}
+}
+
+func TestLoRA(t *testing.T) {
+	a, err := analyze(t, map[string]string{"adapter_config.json": `{"peft_type":"LORA","base_model_name_or_path":"org/base","r":16,"lora_alpha":32,"target_modules":["q_proj","v_proj"]}`}, "adapter_model.safetensors", "model.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := a.LoRA
+	if l.Base != "org/base" || l.Rank != 16 || l.Alpha != 32 || len(l.Targets) != 2 || a.Choices[0].Family != "LoRA" {
+		t.Fatal(a)
+	}
+	exact(t, a, []string{"adapter_model.safetensors"}, "adapter_config.json", "adapter_model.safetensors")
+}
+
+func TestQuantized(t *testing.T) {
+	for family, cfg := range map[string]map[string]string{
+		"GPTQ": {"quantize_config.json": `{"bits":4,"group_size":128}`},
+		"AWQ":  {"config.json": `{"quantization_config":{"quant_method":"awq","bits":4,"group_size":128}}`},
+	} {
+		a, err := analyze(t, cfg, "model.safetensors")
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := a.Transformer.Quantization
+		choice := a.Choices[0]
+		if choice.Family != family || q.Bits != 4 || q.GroupSize != 128 || choice.EstimateBytes != 11 || !strings.Contains(choice.EstimateLabel, "VRAM") {
+			t.Fatal(a)
+		}
+		exact(t, a, []string{choice.ID}, "model.safetensors", sortedKeys(cfg)[0])
+	}
+}
+
+func TestDiffusers(t *testing.T) {
+	a, err := analyze(t, map[string]string{
+		"model_index.json":                `{"_class_name":"StableDiffusionPipeline","unet":["diffusers","UNet"],"vae":["diffusers","VAE"],"scheduler":["diffusers","Scheduler"],"disabled":[null,null]}`,
+		"scheduler/scheduler_config.json": "{}", "unet/config.json": "{}", "vae/config.json": "{}",
+	}, "unet/model.fp16.safetensors", "unet/model.bf16.safetensors", "unet/model.safetensors", "unet/model.fp16.bin", "vae/model.fp16.safetensors")
+	if err != nil || a.Pipeline != "StableDiffusionPipeline" || len(a.Choices) != 5 {
+		t.Fatal(a, err)
+	}
+	exact(t, a, []string{"component:unet:fp16", "component:scheduler:default"}, "model_index.json", "unet/config.json", "unet/model.fp16.safetensors", "scheduler/scheduler_config.json")
+	exact(t, a, []string{"component:unet:bf16"}, "model_index.json", "unet/config.json", "unet/model.bf16.safetensors")
+}
