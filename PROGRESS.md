@@ -6,6 +6,13 @@
 
 ## Decision log
 
+- Benchmark single versus concurrent streams under 1 GB in milestone 3 before proposing parallel ranges. Out-of-order writes complicate btrfs compression and resume. Implementation requires separate approval.
+- Dashboard staged bytes, configurable day reminders, per-model and global discard and one Swap all staged confirmation limit wasted space and repeated approvals.
+- Initialize library previews mount identity and capacity and requires confirmation on the same separate mount to avoid manual marker placement and accidental writes.
+- Use `<model>--rev-<sanitized ref>-<short digest>` to distinguish revisions in LM Studio.
+- Explain app-only deletion and no LM Studio downloads in milestone 9 because clients have read-only SMB access.
+- Default to 18473 to reduce conflicts with services on 8080.
+
 - Go, embedded UI and sleeping workers with SSE keep one process and eliminate idle polling.
 - Pure Go SQLite on separate appdata retains exact plans after total SSD loss and journals cross-pool transitions.
 - Plain HTTPS via Xet bridge avoids SDK caches and separate download tooling.
