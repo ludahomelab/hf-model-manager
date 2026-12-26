@@ -46,13 +46,15 @@ type Item struct {
 }
 
 type Job struct {
-	ID, Library string
-	Revision    hub.Revision
-	Items       []Item
-	State       State
-	Problem     string
-	Attempts    int
-	RetryAt     time.Time
+	ID, Library    string
+	Revision       hub.Revision
+	Items          []Item
+	State          State
+	Problem        string
+	Attempts       int
+	RetryAt        time.Time
+	RetryUntil     time.Time // Last allowed retry time, retained across process restarts.
+	RateLimitUntil time.Time // Only a 429 should delay unrelated jobs.
 }
 
 // Store implementations provide single-writer access, durable atomic replacement

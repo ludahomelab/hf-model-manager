@@ -93,7 +93,7 @@ func (s source) stream(ctx context.Context, r hub.Revision, f hub.File, offset i
 		res, err := client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return nil, context.Cause(ctx)
 			}
 			if errors.Is(err, ErrMetadata) {
 				return nil, ErrMetadata
@@ -131,9 +131,6 @@ var errNetwork = errors.New("Hub transport failed")
 var resetSeconds = regexp.MustCompile(`(?:^|;)\s*t=([0-9]+)`)
 
 func retryDelay(err error, attempt int) (time.Duration, bool) {
-	if attempt >= 3 {
-		return 0, false
-	}
 	var status *hub.HTTPError
 	if errors.As(err, &status) {
 		if status.Status != 429 && (status.Status < 500 || status.Status > 599) {
@@ -143,16 +140,19 @@ func retryDelay(err error, attempt int) (time.Duration, bool) {
 		if when, err := http.ParseTime(value); err == nil && time.Until(when) > 0 {
 			return time.Until(when), true
 		}
-		if value == "" {
-			if match := resetSeconds.FindStringSubmatch(status.RateLimit); match != nil {
-				value = match[1]
-			}
-		}
-		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil && seconds > 0 {
 			return time.Duration(seconds) * time.Second, true
+		}
+		if match := resetSeconds.FindStringSubmatch(status.RateLimit); match != nil {
+			if seconds, err := strconv.ParseUint(match[1], 10, 32); err == nil && seconds > 0 {
+				return time.Duration(seconds) * time.Second, true
+			}
 		}
 	} else if !errors.Is(err, errNetwork) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return 0, false
 	}
-	return time.Second<<attempt + rand.N(time.Second), true
+	// Clamp before shifting, even for long outages. Jitter the delay in
+	// [base, 2*base), with a two-minute ceiling for client-chosen waits.
+	base := min(time.Second<<min(max(attempt, 0), 6), time.Minute)
+	return base + rand.N(base), true
 }

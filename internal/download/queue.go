@@ -14,19 +14,22 @@ import (
 )
 
 const DefaultMargin = 1 << 30
+const DefaultRetryWindow = time.Hour
 const checkpointInterval = 64 << 20
 
 var (
-	ErrPublishing = errors.New("publication has begun and cannot be canceled")
-	ErrState      = errors.New("invalid job transition")
-	errPause      = errors.New("pause requested")
-	errCancel     = errors.New("cancel requested")
-	errShutdown   = errors.New("queue closed")
+	ErrPublishing   = errors.New("publication has begun and cannot be canceled")
+	ErrState        = errors.New("invalid job transition")
+	errPause        = errors.New("pause requested")
+	errCancel       = errors.New("cancel requested")
+	errShutdown     = errors.New("queue closed")
+	errRetryExpired = errors.New("automatic retry window expired")
 )
 
 type Options struct {
-	Token  string
-	Margin int64 // zero selects DefaultMargin
+	Token       string
+	Margin      int64         // zero selects DefaultMargin
+	RetryWindow time.Duration // zero selects DefaultRetryWindow
 }
 
 type Space struct {
@@ -46,19 +49,20 @@ type entry struct {
 // Queue serializes checkpoint and reservation changes, never network reads.
 // A single queue owns a library. Close it before closing the library or store.
 type Queue struct {
-	mu       sync.Mutex
-	jobs     map[string]*entry
-	lib      *Library
-	store    Store
-	margin   uint64
-	closed   bool
-	slots    chan struct{}
-	source   source
-	interval int64
-	free     func() (uint64, error)
-	rename   func(int, string, int, string, uint) error
-	syncPart func(*os.File, *os.File) error
-	cooldown time.Time
+	mu          sync.Mutex
+	jobs        map[string]*entry
+	lib         *Library
+	store       Store
+	margin      uint64
+	closed      bool
+	slots       chan struct{}
+	source      source
+	interval    int64
+	free        func() (uint64, error)
+	rename      func(int, string, int, string, uint) error
+	syncPart    func(*os.File, *os.File) error
+	cooldown    time.Time
+	retryWindow time.Duration
 }
 
 // NewQueue restores interrupted transfers. Failed, paused and blocked jobs
@@ -82,6 +86,12 @@ func NewQueue(lib *Library, store Store, options Options) (*Queue, error) {
 }
 
 func newQueue(lib *Library, store Store, options Options, src source) (*Queue, error) {
+	if options.RetryWindow < 0 {
+		return nil, errors.New("negative retry window")
+	}
+	if options.RetryWindow == 0 {
+		options.RetryWindow = DefaultRetryWindow
+	}
 	if options.Margin < 0 {
 		return nil, errors.New("negative margin")
 	}
@@ -94,7 +104,7 @@ func newQueue(lib *Library, store Store, options Options, src source) (*Queue, e
 	q := &Queue{
 		lib: lib, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
 		slots: make(chan struct{}, 2), source: src, interval: checkpointInterval,
-		rename: unix.Renameat2, syncPart: syncEntry,
+		rename: unix.Renameat2, syncPart: syncEntry, retryWindow: options.RetryWindow,
 	}
 	q.free = func() (uint64, error) {
 		m, err := describe(lib.dir)
@@ -118,8 +128,8 @@ func newQueue(lib *Library, store Store, options Options, src source) (*Queue, e
 			return nil, err
 		}
 		q.jobs[j.ID] = e
-		if j.State == WaitingRetry && j.RetryAt.After(q.cooldown) {
-			q.cooldown = j.RetryAt
+		if j.RateLimitUntil.After(q.cooldown) {
+			q.cooldown = j.RateLimitUntil
 		}
 	}
 	for _, e := range q.jobs {
@@ -333,6 +343,7 @@ func (q *Queue) Resume(id string) error {
 	}
 	e.Attempts = 0
 	e.RetryAt = time.Time{}
+	e.RetryUntil = time.Time{}
 	if err := q.transition(e, next, nil); err != nil {
 		return err
 	}
@@ -486,10 +497,53 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 	}
 }
 
+// The budget limits scheduling, not the duration of a healthy transfer.
+// If the server asks us to wait past the deadline, expire without retrying early.
+func waitForRetry(ctx context.Context, next, until time.Time) error {
+	if !until.IsZero() && next.After(until) {
+		next = until
+	}
+	if delay := time.Until(next); delay > 0 {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(delay):
+		}
+	}
+	if !until.IsZero() && !time.Now().Before(until) {
+		return errRetryExpired
+	}
+	return nil
+}
+
+// Called with q.mu held. Retain the original deadline across every retry.
+func (q *Queue) scheduleRetry(e *entry, failure error) error {
+	delay, retry := retryDelay(failure, e.Attempts)
+	if !retry {
+		return failure
+	}
+	now := time.Now()
+	if e.RetryUntil.IsZero() {
+		e.RetryUntil = now.Add(q.retryWindow)
+	}
+	next := now.Add(delay)
+	var status *hub.HTTPError
+	if errors.As(failure, &status) && status.Status == 429 && next.After(q.cooldown) {
+		e.RateLimitUntil = next
+		q.cooldown = next
+	}
+	if !now.Before(e.RetryUntil) {
+		return fmt.Errorf("%w: %v", errRetryExpired, failure)
+	}
+	e.Attempts++
+	e.RetryAt = next
+	return q.transition(e, WaitingRetry, failure)
+}
+
 func (q *Queue) execute(ctx context.Context, e *entry) error {
 	for {
 		q.mu.Lock()
-		state, deadline := e.State, e.RetryAt
+		state, next, until, reason := e.State, e.RetryAt, e.RetryUntil, e.Problem
 		q.mu.Unlock()
 		if state == Canceling || state == Paused {
 			return nil
@@ -497,12 +551,11 @@ func (q *Queue) execute(ctx context.Context, e *entry) error {
 		if state == Publishing {
 			return q.publish(e)
 		}
-		if delay := time.Until(deadline); delay > 0 {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(delay):
+		if err := waitForRetry(ctx, next, until); err != nil {
+			if errors.Is(err, errRetryExpired) && reason != "" {
+				return fmt.Errorf("%w: %s", err, reason)
 			}
+			return err
 		}
 		q.mu.Lock()
 		if ctx.Err() != nil {
@@ -528,18 +581,7 @@ func (q *Queue) execute(ctx context.Context, e *entry) error {
 			}
 			return q.publish(e)
 		}
-		delay, retry := retryDelay(err, e.Attempts)
-		if !retry {
-			q.mu.Unlock()
-			return err
-		}
-		e.Attempts++
-		e.RetryAt = time.Now().Add(delay)
-		var status *hub.HTTPError
-		if errors.As(err, &status) && status.Status == 429 && e.RetryAt.After(q.cooldown) {
-			q.cooldown = e.RetryAt
-		}
-		err = q.transition(e, WaitingRetry, err)
+		err = q.scheduleRetry(e, err)
 		q.mu.Unlock()
 		if err != nil {
 			return err

@@ -138,15 +138,13 @@ func (q *Queue) receive(ctx context.Context, e *entry, i int, it *Item, f, dir *
 	// Honor resolver-wide throttling across other jobs as well.
 	for {
 		q.mu.Lock()
-		delay := time.Until(q.cooldown)
+		next, until := q.cooldown, e.RetryUntil
 		q.mu.Unlock()
-		if delay <= 0 {
+		if time.Until(next) <= 0 {
 			break
 		}
-		select {
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-time.After(delay):
+		if err := waitForRetry(ctx, next, until); err != nil {
+			return err
 		}
 	}
 	// A stalled body cannot hold a queue slot indefinitely.

@@ -22,7 +22,7 @@ const marker = ".hfmm-root"
 var ErrStorage = errors.New("library mount or marker unavailable or changed")
 
 // Mount identifies a specific mount in this process's mount namespace.
-// Capacity and Available are bytes. Available may change between preview and confirmation.
+// Capacity and Available are live byte counts, independent of mount identity.
 type Mount struct {
 	ID                               uint64
 	Device, Source, Filesystem, Root string
@@ -30,8 +30,8 @@ type Mount struct {
 }
 
 func (m Mount) same(other Mount) bool {
-	m.Available, other.Available = 0, 0
-	return m == other
+	return m.ID == other.ID && m.Device == other.Device && m.Source == other.Source &&
+		m.Filesystem == other.Filesystem && m.Root == other.Root && m.Inode == other.Inode
 }
 
 type inspector func(*os.File) (Mount, error)

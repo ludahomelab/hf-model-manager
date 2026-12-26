@@ -102,3 +102,19 @@ func TestMarkerReplacement(t *testing.T) {
 		t.Fatal("replaced marker accepted")
 	}
 }
+
+func TestGrowingPoolKeepsSession(t *testing.T) {
+	l := testLibrary(t)
+	grown := l.mount
+	grown.Capacity += 1 << 40
+	grown.Available += 1 << 40
+	l.probe = func(*os.File) (Mount, error) { return grown, nil }
+	if err := l.check(); err != nil {
+		t.Fatal("capacity change invalidated session", err)
+	}
+	changed := grown
+	changed.Source += "replacement"
+	if grown.same(changed) {
+		t.Fatal("changed source accepted")
+	}
+}
