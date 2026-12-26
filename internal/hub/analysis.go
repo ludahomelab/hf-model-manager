@@ -118,8 +118,11 @@ func (c *Client) Analyze(ctx context.Context, r Revision) (Analysis, error) {
 		MLX       *Quantization `json:"quantization"`
 		Positions int64         `json:"n_positions"`
 	}
-	if err := read("config.json", &config); err != nil {
-		return Analysis{}, err
+	// Large configs still belong in the selection even when too large to inspect.
+	if sizes["config.json"] <= maxMetadata {
+		if err := read("config.json", &config); err != nil {
+			return Analysis{}, err
+		}
 	}
 	t := &config.Transformer
 	if config.Text != nil {

@@ -146,14 +146,35 @@ func indexFiles(p string, sizes map[string]int64, read metadataReader) ([]string
 	return names, nil
 }
 
-const maxAutoCompanion = 2 << 20
+const maxAutoCompanion = 64 << 20
+
+// Required companions are selected by name, independently of the analysis
+// read limit. Weight indexes are attached directly to their own shard sets.
+func loadCompanion(name string) bool {
+	switch name {
+	case "tokenizer.model", "merges.txt", "chat_template.json", "params.json", "special_tokens_map.json", "added_tokens.json":
+		return true
+	}
+	switch path.Ext(name) {
+	case ".tiktoken", ".jinja", ".py":
+		return true
+	case ".json":
+		for _, key := range []string{"config", "tokenizer", "processor", "generation"} {
+			if strings.Contains(name, key) {
+				return true
+			}
+		}
+	}
+	return strings.HasPrefix(name, "vocab.")
+}
 
 // Tree metadata provides filenames and sizes without fetching file contents.
 func optionalCompanion(f File) bool {
-	if f.Size > maxAutoCompanion {
+	name := strings.ToLower(path.Base(f.Path))
+	if strings.Contains(name, "imatrix") {
 		return true
 	}
-	ext := strings.ToLower(path.Ext(f.Path))
+	ext := path.Ext(name)
 	kind, _, _ := strings.Cut(mime.TypeByExtension(ext), "/")
 	switch kind {
 	case "image", "video", "audio":
@@ -167,7 +188,7 @@ func optionalCompanion(f File) bool {
 		".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst", ".tzst", ".lz", ".lz4", ".lzma", ".br", ".jar", ".whl", ".npz", ".iso", ".cab", ".ar", ".cpio", ".bz", ".z":
 		return true
 	}
-	return false
+	return f.Size > maxAutoCompanion && !loadCompanion(name)
 }
 
 func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int64, read metadataReader) {
@@ -184,18 +205,24 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 			dirs[dir] = append(dirs[dir], p)
 			continue
 		}
+		name := strings.ToLower(path.Base(p))
 		switch {
-		case weight(p):
-			regular = append(regular, p)
 		case weightIndex(p):
 			indexes = append(indexes, p)
-		case !otherExport(p) && !otherExport(strings.TrimSuffix(p, ".index.json")):
-			folder := path.Dir(p)
-			if optionalCompanion(f) {
-				extras[folder] = append(extras[folder], f)
-			} else {
-				metadata[folder] = append(metadata[folder], p)
-			}
+			continue
+		case strings.HasPrefix(name, "vocab.") || strings.HasSuffix(name, "imatrix.bin"):
+		// These may have a weight-like extension despite being companion files.
+		case weight(p):
+			regular = append(regular, p)
+			continue
+		case otherExport(p) || otherExport(strings.TrimSuffix(p, ".index.json")):
+			continue
+		}
+		folder := path.Dir(p)
+		if optionalCompanion(f) {
+			extras[folder] = append(extras[folder], f)
+		} else {
+			metadata[folder] = append(metadata[folder], p)
 		}
 	}
 	add := func(id string, names []string, reason string) {

@@ -168,12 +168,18 @@ func TestDiffusers(t *testing.T) {
 
 func TestOptionalCompanions(t *testing.T) {
 	const model = "model.safetensors"
-	sizes := map[string]int64{"demo.mp4": 450 << 20, "imatrix.dat": 30 << 20}
-	a, err := analyzeSized(t, map[string]string{"config.json": "{}"}, sizes, model, "README.md", "demo.mp4", "imatrix.dat")
+	sizes := map[string]int64{"tokenizer.json": 11 << 20, "demo.mp4": 450 << 20, "imatrix.dat": 30 << 20}
+	a, err := analyzeSized(t, map[string]string{"config.json": "{}"}, sizes, model, "tokenizer.json", "README.md", "demo.mp4", "imatrix.dat")
 	if err != nil || len(a.Choices) != 1 {
 		t.Fatal(a, err)
 	}
-	exact(t, a, []string{model}, model, "config.json", "README.md")
+	defaults, err := a.Select([]string{model}, nil)
+	if err != nil || len(defaults.Files) != 4 || defaults.Bytes != 30+(11<<20) {
+		t.Fatal(defaults, err)
+	}
+	if !slices.ContainsFunc(defaults.Files, func(f File) bool { return f.Path == "tokenizer.json" && f.Size == 11<<20 }) {
+		t.Fatal(defaults.Files)
+	}
 	extras := a.Choices[0].OptionalExtras
 	if len(extras) != 2 {
 		t.Fatal(extras)
@@ -184,19 +190,38 @@ func TestOptionalCompanions(t *testing.T) {
 		}
 		delete(sizes, f.Path)
 	}
+	if len(sizes) != 1 || sizes["tokenizer.json"] != 11<<20 {
+		t.Fatal("expected only demo.mp4 and imatrix.dat as extras", extras)
+	}
 	s, err := a.Select([]string{model}, []string{"imatrix.dat"})
-	if err != nil || len(s.Files) != 4 || s.Bytes != 30+(30<<20) {
+	if err != nil || len(s.Files) != 5 || s.Bytes != defaults.Bytes+(30<<20) {
 		t.Fatal(s, err)
 	}
 }
 
 func TestCompanionBoundaryAndMedia(t *testing.T) {
-	for _, p := range []string{"small.JPG", "a.webm", "b.wav", "c.tar.gz", "d.ZIP"} {
+	for _, p := range []string{"small.JPG", "a.webm", "b.wav", "c.tar.gz", "d.ZIP", "model-IMATRIX.dat", "vocab.zip"} {
 		if !optionalCompanion(File{Path: p, Size: 1}) {
 			t.Errorf("auto-included %s", p)
 		}
 	}
-	if optionalCompanion(File{Path: "params.json", Size: 2 << 20}) || !optionalCompanion(File{Path: "params.json", Size: (2 << 20) + 1}) {
-		t.Error("expected inclusive 2 MiB limit")
+	if optionalCompanion(File{Path: "notes.dat", Size: 64 << 20}) || !optionalCompanion(File{Path: "notes.dat", Size: (64 << 20) + 1}) {
+		t.Error("expected inclusive 64 MiB limit")
+	}
+}
+
+func TestLargeLoadCompanions(t *testing.T) {
+	names := []string{"config.json", "tokenizer.json", "tokenizer_config.json", "processor_config.json", "preprocessor_config.json", "generation_config.json", "tokenizer.model", "model.tiktoken", "vocab.bin", "vocab.txt", "merges.txt", "template.jinja", "chat_template.json", "params.json", "modeling_custom.py"}
+	sizes := map[string]int64{}
+	for _, name := range names {
+		sizes[name] = 100 << 20
+	}
+	a, err := analyzeSized(t, nil, sizes, append(names, "model.safetensors")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.Select([]string{"model.safetensors"}, nil)
+	if err != nil || len(s.Files) != len(names)+1 || s.Bytes != int64(len(names))*(100<<20)+10 {
+		t.Fatal(s, err)
 	}
 }
