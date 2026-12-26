@@ -220,7 +220,17 @@ func (q *Queue) receive(ctx context.Context, e *entry, i int, it *Item, f, dir *
 // A durable Publishing record is the point of no cancellation. Recovery
 // accepts a final name only if it still identifies our exact original inode.
 func (q *Queue) publish(e *entry) error {
+	for _, it := range e.Items {
+		if it.Reused {
+			if err := q.lib.verifyFile(it, !it.RetainedOnly); err != nil {
+				return err
+			}
+		}
+	}
 	for i, it := range e.Items {
+		if it.Reused {
+			continue
+		}
 		if err := q.promote(e.ID, i, it); err != nil {
 			return err
 		}
@@ -232,7 +242,7 @@ func (q *Queue) publish(e *entry) error {
 			return err
 		}
 	}
-	return nil
+	return q.publishManifest(e.Job)
 }
 
 func (q *Queue) promote(id string, i int, it Item) error {

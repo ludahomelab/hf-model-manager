@@ -53,9 +53,9 @@ func mockSource(t *testing.T, h http.HandlerFunc) source {
 	return s
 }
 
-func newStore(t *testing.T, root string) *FileStore {
+func newStore(t *testing.T, root string) *Catalog {
 	t.Helper()
-	store, err := OpenStore(root)
+	store, err := openCatalog(root, describe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func newStore(t *testing.T, root string) *FileStore {
 	return store
 }
 
-func queue(t *testing.T, lib *Library, store Store, h http.HandlerFunc) *Queue {
+func queue(t *testing.T, lib *Library, store *Catalog, h http.HandlerFunc) *Queue {
 	t.Helper()
 	src := mockSource(t, h)
 	q, err := newQueue(lib, store, Options{}, src)
@@ -137,7 +137,7 @@ func resumed(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, data[6:])
 }
 
-func partial(t *testing.T, l *Library, store Store, h http.HandlerFunc) (*Queue, string) {
+func partial(t *testing.T, l *Library, store *Catalog, h http.HandlerFunc) (*Queue, string) {
 	t.Helper()
 	q := queue(t, l, store, h)
 	q.interval = 4

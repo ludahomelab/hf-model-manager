@@ -33,6 +33,7 @@ type Options struct {
 }
 
 type Space struct {
+	Items     []Item // Preflight mappings, including installed files marked Reused.
 	Available uint64
 	Reserved  uint64
 	Remaining uint64
@@ -50,7 +51,10 @@ type entry struct {
 // A single queue owns a library. Close it before closing the library or store.
 type Queue struct {
 	mu          sync.Mutex
+	release     func()
 	jobs        map[string]*entry
+	planning    map[string]bool
+	planners    sync.WaitGroup
 	lib         *Library
 	store       Store
 	margin      uint64
@@ -67,25 +71,14 @@ type Queue struct {
 
 // NewQueue restores interrupted transfers. Failed, paused and blocked jobs
 // need explicit Resume. A publishing intent always recovers forward.
-func NewQueue(lib *Library, store Store, options Options) (*Queue, error) {
-	if files, ok := store.(*FileStore); ok {
-		// Never put checkpoints on the library or container root mount.
-		data, err := describe(files.dir)
-		if err != nil {
-			return nil, err
-		}
-		var root unix.Statx_t
-		if err = unix.Statx(unix.AT_FDCWD, "/", 0, unix.STATX_MNT_ID, &root); err != nil {
-			return nil, err
-		}
-		if data.ID == root.Mnt_id || data.ID == lib.mount.ID || data.Device == lib.mount.Device {
-			return nil, errors.New("checkpoints require a separate appdata mount")
-		}
+func NewQueue(lib *Library, store *Catalog, options Options) (*Queue, error) {
+	if err := store.separate(lib.mount); err != nil {
+		return nil, err
 	}
 	return newQueue(lib, store, options, newSource(options.Token))
 }
 
-func newQueue(lib *Library, store Store, options Options, src source) (*Queue, error) {
+func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue, error) {
 	if options.RetryWindow < 0 {
 		return nil, errors.New("negative retry window")
 	}
@@ -101,8 +94,22 @@ func newQueue(lib *Library, store Store, options Options, src source) (*Queue, e
 	if err := lib.check(); err != nil {
 		return nil, err
 	}
+	if !store.session.TryLock() {
+		return nil, ErrState
+	}
+	opened := false
+	defer func() {
+		if !opened {
+			store.session.Unlock()
+		}
+	}()
+	if err := store.pair(lib); err != nil {
+		return nil, err
+	}
 	q := &Queue{
-		lib: lib, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
+		release:  sync.OnceFunc(store.session.Unlock),
+		planning: make(map[string]bool),
+		lib:      lib, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
 		slots: make(chan struct{}, 2), source: src, interval: checkpointInterval,
 		rename: unix.Renameat2, syncPart: syncEntry, retryWindow: options.RetryWindow,
 	}
@@ -114,12 +121,17 @@ func newQueue(lib *Library, store Store, options Options, src source) (*Queue, e
 	if err != nil {
 		return nil, err
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	for _, j := range jobs {
 		if err := validateJob(j, lib.id); err != nil {
 			return nil, err
 		}
+	}
+	if err := q.finishImports(store, jobs); err != nil {
+		return nil, err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, j := range jobs {
 		if q.jobs[j.ID] != nil {
 			return nil, ErrConflict
 		}
@@ -150,6 +162,7 @@ func newQueue(lib *Library, store Store, options Options, src source) (*Queue, e
 			q.start(e)
 		}
 	}
+	opened = true
 	return q, nil
 }
 
@@ -158,11 +171,11 @@ func validateJob(j Job, library string) error {
 		return ErrStorage
 	}
 	switch j.State {
-	case Queued, Transferring, WaitingRetry, Paused, WaitingStorage, WaitingSpace, Failed, Publishing, Recovery, Canceling, Canceled, Complete:
+	case Queued, Transferring, WaitingRetry, Paused, WaitingStorage, WaitingSpace, Failed, Publishing, Recovery, Canceling, Canceled, Complete, importing:
 	default:
 		return ErrState
 	}
-	s := hub.Selection{Revision: j.Revision}
+	s := hub.Selection{Revision: j.Revision, ChoiceIDs: j.ChoiceIDs, Explicit: j.Explicit}
 	for _, it := range j.Items {
 		s.Files = append(s.Files, it.File)
 	}
@@ -171,6 +184,12 @@ func validateJob(j Job, library string) error {
 		return err
 	}
 	for i, it := range j.Items {
+		if it.RetainedOnly && !it.Reused {
+			return ErrConflict
+		}
+		if it.Reused && (it.Owner != (Identity{}) || it.Offset != 0 || it.Published) {
+			return ErrConflict
+		}
 		if it.Destination != items[i].Destination || it.Offset < 0 || it.Offset > it.File.Size ||
 			(it.Offset > 0 && it.Owner.Inode == 0) || it.Published && it.Offset != it.File.Size {
 			return ErrConflict
@@ -194,7 +213,9 @@ func (q *Queue) unique(e *entry) error {
 func remaining(e *entry) uint64 {
 	var n uint64
 	for _, it := range e.Items {
-		n += uint64(it.File.Size - it.Offset)
+		if !it.Reused {
+			n += uint64(it.File.Size - it.Offset)
+		}
 	}
 	return n
 }
@@ -229,46 +250,6 @@ func (q *Queue) space(e *entry) (Space, error) {
 	return s, nil
 }
 
-func (q *Queue) Preflight(selection hub.Selection) (Space, error) {
-	items, err := plan(selection)
-	if err != nil {
-		return Space{}, err
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	e := &entry{Job: Job{Items: items, Revision: selection.Revision}}
-	if err = q.unique(e); err != nil {
-		return Space{}, err
-	}
-	return q.space(e)
-}
-
-func (q *Queue) Enqueue(selection hub.Selection) (string, error) {
-	items, err := plan(selection)
-	if err != nil {
-		return "", err
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if q.closed {
-		return "", errShutdown
-	}
-	selection.Revision.Tags = slices.Clone(selection.Revision.Tags)
-	e := &entry{Job: Job{ID: randomID(), Library: q.lib.id, Revision: selection.Revision, Items: items, State: Queued}}
-	if err = q.unique(e); err != nil {
-		return "", err
-	}
-	if _, err = q.space(e); err != nil {
-		return "", err
-	}
-	if err = q.store.Save(e.Job); err != nil {
-		return "", err
-	}
-	q.jobs[e.ID] = e
-	q.start(e)
-	return e.ID, nil
-}
-
 // Jobs returns detached checkpoints and live received byte counts, including
 // the current unsynced batch. Only Item.Offset is a restart point.
 type Status struct {
@@ -283,6 +264,8 @@ func (q *Queue) Jobs() []Status {
 	for _, e := range q.jobs {
 		s := Status{Job: e.Job}
 		s.Items = slices.Clone(e.Items)
+		s.Explicit = slices.Clone(e.Explicit)
+		s.ChoiceIDs = slices.Clone(e.ChoiceIDs)
 		s.Revision.Tags = slices.Clone(e.Revision.Tags)
 		for i, it := range e.Items {
 			if e.progress != nil {
@@ -316,6 +299,8 @@ func (q *Queue) Wait(ctx context.Context, id string) (Job, error) {
 	defer q.mu.Unlock()
 	j := e.Job
 	j.Items = slices.Clone(j.Items)
+	j.Explicit = slices.Clone(j.Explicit)
+	j.ChoiceIDs = slices.Clone(j.ChoiceIDs)
 	j.Revision.Tags = slices.Clone(j.Revision.Tags)
 	return j, nil
 }
@@ -408,9 +393,11 @@ func (q *Queue) Close() {
 		}
 	}
 	q.mu.Unlock()
+	q.planners.Wait()
 	for _, done := range wait {
 		<-done
 	}
+	q.release()
 }
 
 func (q *Queue) transition(e *entry, state State, problem error) error {
@@ -593,6 +580,9 @@ func (q *Queue) transfer(ctx context.Context, e *entry) error {
 	defer stop(nil)
 	var wg sync.WaitGroup
 	for i := range e.Items {
+		if e.Items[i].Reused {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			wg.Wait()

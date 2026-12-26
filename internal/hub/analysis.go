@@ -50,9 +50,11 @@ type Analysis struct {
 	Choices     []Choice
 }
 type Selection struct {
-	Revision Revision
-	Files    []File
-	Bytes    int64
+	ChoiceIDs []string
+	Explicit  []string // Individually picked paths, including optional extras.
+	Revision  Revision
+	Files     []File
+	Bytes     int64
 }
 
 // Select unions choices in tree order. Explicit paths are for raw file picks.
@@ -73,7 +75,7 @@ func (a Analysis) Select(ids, explicit []string) (Selection, error) {
 			wanted[p] = true
 		}
 	}
-	s := Selection{Revision: a.Revision}
+	s := Selection{Revision: a.Revision, ChoiceIDs: slices.Clone(ids), Explicit: slices.Clone(explicit)}
 	for _, f := range a.Files {
 		if wanted[f.Path] {
 			s.Files = append(s.Files, f)

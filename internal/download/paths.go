@@ -60,12 +60,14 @@ func plan(s hub.Selection) ([]Item, error) {
 	}
 	var items []Item
 	seen := map[string]string{}
+	selected := map[string]bool{}
 	var total int64
 	for _, f := range s.Files {
 		if f.Size < 0 || f.Size > (1<<62)-total || !safePath(f.Path) ||
 			!(f.Algorithm == "git-sha1" && isHash(f.Hash, 40) || f.Algorithm == "sha256" && isHash(f.Hash, 64)) {
 			return nil, fmt.Errorf("unsafe file or invalid digest: %q", f.Path)
 		}
+		selected[f.Path] = true
 		total += f.Size
 		local := f.Path
 		if strings.EqualFold(path.Ext(local), ".gguf") {
@@ -88,6 +90,11 @@ func plan(s hub.Selection) ([]Item, error) {
 			seen[key] = value
 		}
 		items = append(items, Item{File: f, Destination: dest})
+	}
+	for _, p := range s.Explicit {
+		if !selected[p] {
+			return nil, ErrConflict
+		}
 	}
 	return items, nil
 }
