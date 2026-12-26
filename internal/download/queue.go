@@ -184,6 +184,9 @@ func validateJob(j Job, library string) error {
 		return err
 	}
 	for i, it := range j.Items {
+		if it.RetainedOnly && !it.Reused {
+			return ErrConflict
+		}
 		if it.Reused && (it.Owner != (Identity{}) || it.Offset != 0 || it.Published) {
 			return ErrConflict
 		}

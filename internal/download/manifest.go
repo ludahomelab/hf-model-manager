@@ -79,21 +79,24 @@ func decodeManifest(raw []byte, folder string) (*Manifest, error) {
 	return &m, nil
 }
 
-func openRegular(dir *os.File, name string) (*os.File, error) {
+func openRegular(dir *os.File, name string, flags int) (*os.File, error) {
 	ref, err := openChild(dir, name, unix.O_PATH, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer ref.Close()
 	id, err := identity(ref)
+	if err == nil && flags == unix.O_PATH {
+		return ref, nil
+	}
+	ref.Close()
 	if err != nil {
 		return nil, err
 	}
-	return owned(dir, name, id, unix.O_RDONLY)
+	return owned(dir, name, id, flags)
 }
 
 func readDocument(dir *os.File, name string) ([]byte, error) {
-	f, err := openRegular(dir, name)
+	f, err := openRegular(dir, name, unix.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +115,11 @@ func (l *Library) verifyFile(it Item, hash bool) error {
 		return err
 	}
 	defer dir.Close()
-	f, err := openRegular(dir, path.Base(it.Destination))
+	flags := unix.O_PATH
+	if hash {
+		flags = unix.O_RDONLY
+	}
+	f, err := openRegular(dir, path.Base(it.Destination), flags)
 	if err != nil {
 		return err
 	}
@@ -122,7 +129,7 @@ func (l *Library) verifyFile(it Item, hash bool) error {
 		return err
 	}
 	if st.Size() != it.File.Size {
-		return ErrConflict
+		return fmt.Errorf("%w: size mismatch (got %d, expected %d)", ErrConflict, st.Size(), it.File.Size)
 	}
 	if hash {
 		h := newDigest(it)

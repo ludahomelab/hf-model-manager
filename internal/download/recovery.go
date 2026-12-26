@@ -43,15 +43,21 @@ func (c *Catalog) replace(root string, confirmed Mount, previousID string, probe
 	return id, err
 }
 
+type SkippedModel struct {
+	Folder string
+	Reason string
+}
+
 type RebuildReport struct {
+	Skipped                             []SkippedModel
 	Models, FilesChecked, HashesChecked int
 	HashMismatches                      []string
 }
 
 // Rebuild imports only into a fresh catalog, using a library opened with
 // the explicitly confirmed surviving marker ID. Size checks are mandatory.
-// Any invalid manifest, missing file or requested hash failure rolls back
-// the whole import, including pairing. Counts report work even on failure.
+// Individual model failures are reported in Skipped. Mount loss or catalog
+// failure still aborts the operation, including the new library pairing.
 func (c *Catalog) Rebuild(lib *Library, verifyHashes bool) (RebuildReport, error) {
 	if err := c.separate(lib.mount); err != nil {
 		return RebuildReport{}, err
@@ -81,48 +87,77 @@ func (c *Catalog) rebuild(lib *Library, verifyHashes bool) (RebuildReport, error
 		}
 		seen := map[string]bool{}
 		err := walkModels(lib.dir, func(folder string, dir *os.File) error {
-			raw, err := readDocument(dir, manifestName)
-			if errors.Is(err, os.ErrNotExist) {
+			m, err := report.checkModel(lib, folder, dir, verifyHashes)
+			key := folded(folder)
+			if err == nil && m != nil && seen[key] {
+				err = errors.New("folder collides with another installation")
+			}
+			if err != nil {
+				if errors.Is(err, ErrStorage) {
+					return err
+				}
+				report.Skipped = append(report.Skipped, SkippedModel{Folder: folder, Reason: err.Error()})
 				return nil
 			}
-			if err != nil {
-				return err
-			}
-			m, err := decodeManifest(raw, folder)
-			if err != nil {
-				return fmt.Errorf("%s: %w", folder, err)
-			}
-			if m.Library != lib.id || seen[folded(folder)] {
-				return ErrConflict
-			}
-			seen[folded(folder)] = true
-			for _, f := range m.Files {
-				err = lib.verifyFile(Item{File: f.File, Destination: f.Destination}, verifyHashes)
-				if errors.Is(err, ErrDigest) {
-					report.HashMismatches = append(report.HashMismatches, f.Destination)
-				} else if err != nil {
-					return fmt.Errorf("%s: %w", f.Destination, err)
-				}
-				report.FilesChecked++
-				if verifyHashes {
-					report.HashesChecked++
-				}
+			if m == nil {
+				return nil
 			}
 			if err := install(tx, *m); err != nil {
 				return err
 			}
+			seen[key] = true
 			report.Models++
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		if len(report.HashMismatches) > 0 {
-			return ErrDigest
-		}
 		return lib.check()
 	})
+	if err != nil {
+		report.Models = 0
+	}
 	return report, err
+}
+
+// Validate the entire model before touching installed rows. A folder with
+// no manifest is unmanaged. A missing file listed in a manifest is damage.
+func (r *RebuildReport) checkModel(lib *Library, folder string, dir *os.File, hash bool) (*Manifest, error) {
+	raw, err := readDocument(dir, manifestName)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("cannot read manifest: %w", err)
+	}
+	m, err := decodeManifest(raw, folder)
+	if err != nil {
+		return nil, fmt.Errorf("invalid manifest: %w", err)
+	}
+	if m.Library != lib.id {
+		return nil, errors.New("wrong library ID")
+	}
+
+	var mismatch error
+	for _, f := range m.Files {
+		err = lib.verifyFile(Item{File: f.File, Destination: f.Destination}, hash)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("missing file: %s", f.Destination)
+		case errors.Is(err, ErrDigest):
+			r.HashMismatches = append(r.HashMismatches, f.Destination)
+			if mismatch == nil {
+				mismatch = fmt.Errorf("hash mismatch: %s", f.Destination)
+			}
+		case err != nil:
+			return nil, fmt.Errorf("%s: %w", f.Destination, err)
+		}
+		r.FilesChecked++
+		if hash {
+			r.HashesChecked++
+		}
+	}
+	return m, mismatch
 }
 
 // Inspect exactly owner/model, never traverse an arbitrary directory tree.

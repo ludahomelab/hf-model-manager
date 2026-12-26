@@ -32,12 +32,13 @@ type Identity struct {
 }
 
 type Item struct {
-	File        hub.File
-	Destination string
-	Owner       Identity
-	Offset      int64
-	Published   bool
-	Reused      bool // Already installed. Never owned by this job.
+	File         hub.File
+	Destination  string
+	Owner        Identity
+	Offset       int64
+	Published    bool
+	Reused       bool // Already installed. Never owned by this job.
+	RetainedOnly bool // Reused but outside this pick. Persist for publication replay.
 }
 
 type Job struct {

@@ -34,6 +34,16 @@ CREATE TABLE files (
 	algorithm TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(folder_key,path)
 );`
 
+const schemaV2 = `
+CREATE TABLE backup_settings (
+	singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+	keep_count INTEGER NOT NULL CHECK(keep_count >= 1)
+);
+INSERT INTO backup_settings VALUES(1,7);
+CREATE TABLE backups (
+	sequence INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, stamp BLOB NOT NULL
+);`
+
 // The version bump and the legacy import commit together. Interrupted or
 // malformed imports can be retried without losing or duplicating snapshots.
 func (c *Catalog) migrate(legacy []string) error {
@@ -55,9 +65,14 @@ func (c *Catalog) migrate(legacy []string) error {
 					return err
 				}
 			}
-			_, err := tx.Exec("PRAGMA user_version=1")
-			return err
+			fallthrough
 		case 1:
+			if _, err := tx.Exec(schemaV2); err != nil {
+				return err
+			}
+			_, err := tx.Exec("PRAGMA user_version=2")
+			return err
+		case 2:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)
@@ -206,6 +221,7 @@ func extendLegacy(j *Job, base Job) error {
 			}
 			j.Items[i] = reused
 		} else {
+			reused.RetainedOnly = true
 			j.Items = append(j.Items, reused)
 			j.Explicit = append(j.Explicit, it.File.Path)
 		}

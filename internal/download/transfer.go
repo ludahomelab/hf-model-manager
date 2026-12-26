@@ -222,7 +222,7 @@ func (q *Queue) receive(ctx context.Context, e *entry, i int, it *Item, f, dir *
 func (q *Queue) publish(e *entry) error {
 	for _, it := range e.Items {
 		if it.Reused {
-			if err := q.lib.verifyFile(it, true); err != nil {
+			if err := q.lib.verifyFile(it, !it.RetainedOnly); err != nil {
 				return err
 			}
 		}

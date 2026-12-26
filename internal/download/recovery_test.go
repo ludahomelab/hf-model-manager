@@ -121,57 +121,85 @@ func TestRebuildFromManifests(t *testing.T) {
 	}
 }
 
-func TestRebuildRejectsDamagedLibrary(t *testing.T) {
+func TestRebuildSkipsDamagedModel(t *testing.T) {
 	l, c := testLibrary(t), newStore(t, t.TempDir())
 	q := queue(t, l, c, full)
 	j := installSelection(t, q, selection())
-	installSelection(t, q, revisionSelection())
+	good := revisionSelection()
+	installSelection(t, q, good)
 	q.Close()
 	c.Close()
-	fresh := newStore(t, t.TempDir())
-	fail := func(verify bool, want error) RebuildReport {
+	manifestPath := filepath.Join(filepath.Dir(final(l)), manifestName)
+	writeManifest := func(m Manifest) {
 		t.Helper()
-		report, err := fresh.rebuild(l, verify)
-		if !errors.Is(err, want) {
-			t.Fatalf("want %v, got %v", want, err)
+		raw, err := m.encode()
+		if err != nil {
+			t.Fatal(err)
 		}
-		checkCount(t, fresh, "SELECT count(*) FROM pairing", 0)
-		checkCount(t, fresh, "SELECT count(*) FROM models", 0)
-		checkCount(t, fresh, "SELECT count(*) FROM files", 0)
+		writeFixture(t, manifestPath, raw)
+	}
+	check := func(verify bool, reason string) RebuildReport {
+		t.Helper()
+		fresh := newStore(t, t.TempDir())
+		report, err := fresh.rebuild(l, verify)
+		if err != nil || report.Models != 1 || len(report.Skipped) != 1 || report.Skipped[0].Folder != "org/model" ||
+			!strings.Contains(report.Skipped[0].Reason, reason) {
+			t.Fatalf("expected skip for %q, got %+v, %v", reason, report, err)
+		}
+		checkCount(t, fresh, "SELECT count(*) FROM pairing", 1)
+		checkCount(t, fresh, "SELECT count(*) FROM files", len(good.Files))
+		got, err := fresh.RestorePlan()
+		if err != nil || !reflect.DeepEqual(got, []hub.Selection{good}) {
+			t.Fatal(got, err)
+		}
 		return report
 	}
 	if err := os.Remove(final(l)); err != nil {
 		t.Fatal(err)
 	}
-	fail(false, os.ErrNotExist)
+	check(false, "missing file")
 	writeFixture(t, final(l), []byte("short"))
-	fail(false, ErrConflict)
+	check(false, "size mismatch")
 	writeFixture(t, final(l), []byte(strings.Repeat("x", len(data))))
-	report := fail(true, ErrDigest)
+	report := check(true, "hash mismatch")
 	if report.HashesChecked != 3 || !slices.Equal(report.HashMismatches, []string{j.Items[0].Destination}) {
 		t.Fatal(report)
 	}
 	writeFixture(t, final(l), []byte(data))
 	m := j.manifest()
+	m.Library = randomID()
+	writeManifest(m)
+	check(false, "wrong library")
+	m = j.manifest()
 	m.Files[0].Destination = "../../secret"
-	raw, err := m.encode()
-	if err != nil {
+	writeManifest(m)
+	check(false, "invalid manifest")
+	writeFixture(t, manifestPath, []byte("{"))
+	check(false, "invalid manifest")
+	writeManifest(j.manifest())
+	if err := os.Remove(final(l)); err != nil {
 		t.Fatal(err)
 	}
-	writeFixture(t, filepath.Join(filepath.Dir(final(l)), manifestName), raw)
-	fail(false, ErrConflict)
-	if err = os.Remove(final(l)); err != nil {
+	if err := os.Symlink(filepath.Join(l.dir.Name(), marker), final(l)); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Symlink(filepath.Join(l.dir.Name(), marker), final(l)); err != nil {
-		t.Fatal(err)
+	check(false, ErrConflict.Error())
+}
+
+func TestRebuildAbortsOnDatabaseFailure(t *testing.T) {
+	l, c := testLibrary(t), newStore(t, t.TempDir())
+	q := queue(t, l, c, full)
+	installSelection(t, q, selection())
+	q.Close()
+	fresh := newStore(t, t.TempDir())
+	mustExec(t, fresh, `CREATE TRIGGER fail_rebuild BEFORE INSERT ON files
+		BEGIN SELECT RAISE(ABORT,'write failure'); END`)
+	report, err := fresh.rebuild(l, false)
+	if err == nil || !strings.Contains(err.Error(), "write failure") || report.Models != 0 || len(report.Skipped) != 0 {
+		t.Fatal(report, err)
 	}
-	raw, err = j.manifest().encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeFixture(t, filepath.Join(filepath.Dir(final(l)), manifestName), raw)
-	fail(false, ErrConflict)
+	checkCount(t, fresh, "SELECT count(*) FROM models", 0)
+	checkCount(t, fresh, "SELECT count(*) FROM pairing", 0)
 }
 
 func TestOnlineBackupRoundTrip(t *testing.T) {

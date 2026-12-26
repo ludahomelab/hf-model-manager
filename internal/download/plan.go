@@ -60,11 +60,13 @@ func (q *Queue) prepare(s hub.Selection) (Job, error) {
 	merged.Revision.Tags = slices.Clone(s.Revision.Tags)
 	merged.ChoiceIDs = union(merged.ChoiceIDs, s.ChoiceIDs)
 	merged.Explicit = union(merged.Explicit, s.Explicit)
+	shared := make(map[string]bool)
 	for _, f := range s.Files {
 		if previous, ok := prior[f.Path]; ok {
 			if previous != f {
 				return Job{}, fmt.Errorf("%w: %s", ErrConflict, f.Path)
 			}
+			shared[f.Path] = true
 			continue
 		}
 		merged.Files = append(merged.Files, f)
@@ -75,8 +77,11 @@ func (q *Queue) prepare(s hub.Selection) (Job, error) {
 	}
 	for i, it := range items {
 		if _, installed := prior[it.File.Path]; installed && old.Library == q.lib.id {
-			err = q.lib.verifyFile(it, true)
-			items[i].Reused = err == nil
+			err = q.lib.verifyFile(it, shared[it.File.Path])
+			if err == nil {
+				items[i].Reused = true
+				items[i].RetainedOnly = !shared[it.File.Path]
+			}
 		} else {
 			var dir *os.File
 			dir, err = q.lib.parent(it.Destination, false)

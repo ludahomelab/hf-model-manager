@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/ludahomelab/hf-model-manager/internal/hub"
+	"golang.org/x/sys/unix"
 )
 
 func mustExec(t *testing.T, c *Catalog, query string, args ...any) {
@@ -52,7 +53,7 @@ func TestCatalogDurabilityAndPairing(t *testing.T) {
 	}
 	missing(t, filepath.Join(root, catalogName))
 	c := newStore(t, root)
-	checkCount(t, c, "PRAGMA user_version", 1)
+	checkCount(t, c, "PRAGMA user_version", 2)
 	checkCount(t, c, "PRAGMA synchronous", 2)
 	checkCount(t, c, "PRAGMA foreign_keys", 1)
 	if c.db.Stats().MaxOpenConnections != 1 {
@@ -428,4 +429,69 @@ func TestLegacyAdditionsShareOneFolder(t *testing.T) {
 	wait(t, q, j.ID, Complete)
 	checkCount(t, c, "SELECT count(*) FROM files", 3)
 	content(t, filepath.Join(l.dir.Name(), pending.Items[0].Destination), data)
+}
+
+// Watch actual payload accesses, including publication. A metadata-only
+// check must leave both sparse files unopened for reading.
+func TestAdditiveSkipsUnselectedPayloads(t *testing.T) {
+	l, c := testLibrary(t), newStore(t, t.TempDir())
+	s := selection()
+	s.Files[0].Path = "config.json"
+	dir := filepath.Dir(final(l))
+	writeFixture(t, filepath.Join(dir, "config.json"), []byte(data))
+	fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	for _, name := range []string{"old-q4.gguf", "old-q8.gguf"} {
+		f := s.Files[0]
+		f.Path, f.Size = name, 5<<30
+		s.Files = append(s.Files, f)
+		local := filepath.Join(dir, name)
+		writeFixture(t, local, nil)
+		if err := os.Truncate(local, f.Size); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := unix.InotifyAddWatch(fd, local, unix.IN_ACCESS|unix.IN_OPEN); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := plan(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Job{Library: l.id, Revision: s.Revision, Items: items}.manifest()
+	raw, err := m.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(dir, manifestName), raw)
+	report, err := c.rebuild(l, false)
+	if err != nil || report.Models != 1 {
+		t.Fatal(report, err)
+	}
+	q := queue(t, l, c, full)
+	q.free = func() (uint64, error) { return 12 << 30, nil }
+	add := selection()
+	add.Files = append(add.Files, s.Files[0])
+	space, err := q.Preflight(add)
+	if err != nil || space.Remaining != uint64(len(data)) {
+		t.Fatal(space, err)
+	}
+	j := installSelection(t, q, add)
+	if len(j.Items) != 4 || !j.Items[0].Reused || j.Items[0].RetainedOnly || !j.Items[1].RetainedOnly || !j.Items[2].RetainedOnly {
+		t.Fatal(j.Items)
+	}
+	if n, err := unix.Read(fd, make([]byte, 4096)); !errors.Is(err, unix.EAGAIN) {
+		t.Fatalf("unselected payload was opened or read (events %d bytes, %v)", n, err)
+	}
+	// Missing retained files must still be included in the transfer plan.
+	if err := os.Remove(filepath.Join(dir, "old-q4.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	space, err = q.Preflight(add)
+	if err != nil || space.Remaining != 5<<30 || space.Items[1].Reused || space.Items[1].RetainedOnly {
+		t.Fatal(space, err)
+	}
 }
