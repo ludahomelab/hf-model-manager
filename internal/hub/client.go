@@ -140,6 +140,10 @@ func (c *Client) get(ctx context.Context, route string, out any) (pageInfo, erro
 	if len(data) > maxMetadata {
 		return pageInfo{}, errors.New("Hub metadata too large")
 	}
+	if card, ok := out.(*string); ok {
+		*card = string(data)
+		return pageInfo{}, nil
+	}
 	if err = json.Unmarshal(data, out); err != nil {
 		return pageInfo{}, err
 	}
@@ -308,4 +312,15 @@ func (c *Client) tree(ctx context.Context, r *Revision) ([]File, error) {
 		cursors[next] = true
 		page = route() + "&cursor=" + url.QueryEscape(next)
 	}
+}
+
+// Card returns bounded, unrendered README text at the analyzed commit.
+// Use the metadata client's delivery-host, credential and redirect rules.
+func (c *Client) Card(ctx context.Context, r Revision) (string, error) {
+	if !repoID.MatchString(r.Repo) || !sha.MatchString(r.SHA) {
+		return "", errors.New("card requires a pinned revision")
+	}
+	var card string
+	_, err := c.get(ctx, "/"+r.Repo+"/resolve/"+r.SHA+"/README.md", &card)
+	return card, err
 }

@@ -1,10 +1,16 @@
 # HF Model Manager • handoff
 
-**Milestone 4 complete for review.** Based on merged main 711451f. Added the pure-Go SQLite catalog, one-time job import, persisted library pairing, per-model manifests, additive installs, both recovery paths and online backups in internal/download. See DESIGN.md for the lifecycle and recovery APIs.
+**Milestone 5 complete for review.** Based on merged main dfd4779. Added cmd/hf-model-manager and internal/web with embedded assets, first-run confirmation and adoption, public search, revision and file pickers, exact dry runs, downloads and the library. See DESIGN.md for startup flags. The unprotected interface defaults to port 18473. Keep it on a trusted network.
 
-**Next task only is milestone 5.** Build web search, analyzer, pickers, exact dry run, downloads and library. Use the catalog initialization and queue APIs. Show retained and new paths, explicit extras, byte totals and conflicts. RestorePlan is ready for the later restore UI. Staged updates remain milestone 6. No blocking questions.
+**Next task only is milestone 6.** Implement scheduled update checks, commit diffs, ignore and pin, changed-only staging and journaled swaps with explicit client shutdown confirmation. Keep Add files pinned to the installed commit. Preserve the approved staged byte totals, reminders, per-model and bulk discard and single Swap all staged confirmation. Restore UI and verification remain milestone 7. Settings, authentication, token entry and the Hermes API remain milestone 8. No blocking questions.
 
-**UI requirements for milestones 5 and 6.** “Add files to this model” analyzes the installed commit SHA even if the tracked ref has advanced. After appdata loss, “Adopt existing library” reads and displays the ID from the surviving marker on the verified mount, asks for confirmation and then rebuilds the catalog. Show skipped folders with their reasons and the optional hash results.
+## Milestone 5 checks and findings
+
+- Go 1.26.12 from ~/.local/bin on Linux amd64. Passed `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, CGO-disabled binary build, `go mod verify`, JavaScript syntax checks and whitespace checks. 67 top-level tests across download, hub and web. Combined Go statement coverage across the repository packages was 83.1% using the module path as the coverage filter.
+- The handler integration tests in internal/download/web_test.go use a loopback TLS Hub, the real server, SQLite, a temporary library and real download workers. Only a test constructor simulates mount identity. Covered search pagination and filters, 403/429, branches, unavailable choices, literal card text, a read-only plan, insufficient space, one-use approval, verified publication, pinned additions and a changed reuse set. Tested confirmation mismatch, marker replacement, adoption with skipped entries, SSE completion, live controls, CSRF, CSP and review expiry.
+- Ran `go run ./cmd/hf-model-manager` with an explicit loopback bind and port and disposable paths. Confirmed the banner, CSP, assets and storage retry response. Ordinary directories were rejected and both remained empty.
+- Chromium 156 and Playwright exercised the rendered interface with a local fixture, including setup, adoption, filtered search, blocked markup, selected totals, component variants, dry run and a throttled 32 MiB transfer with pause and range resume. No external browser requests or browser errors in the final pass. Zero requests in a 2.4-second observation after completion. The initial browser check used a string evaluation that CSP blocked. Switched the check to a text locator and retained the policy. Screenshots in docs/review/milestone-5 show mock models on desktop and mobile. Sparse model fixtures can have logical sizes greater than allocated space.
+- Checked the public Hub with read-only metadata requests for HuggingFaceTB/SmolLM2-135M-Instruct. Search returned 50 results, refs one branch, analysis 25 files and two choices, and the card 6,772 bytes. No public model payload transferred or required domain blocked. Unraid mounts, real SMB clients, power loss and hardware idle/active measurements remain to be verified.
 
 ## Milestone 4 checks and findings
 
@@ -41,6 +47,11 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 **Approved and deferred until after milestone 10.** Parallel ranges will be opt-in and off by default. Measure single-stream speed on the Unraid node first. The 4.08× cloud speedup was a single proxy-mediated comparison. Out-of-order writes may fragment extents and reduce btrfs compression. Safe resume needs durable per-range state and ordered verification. The benchmark was separate from the app. Production still uses one stream per file.
 
 ## Decision log
+
+- Use Go's embedded filesystem and small browser modules for a single self-contained deployment. Serve cards as text, deny external resources with CSP and reject cross-origin browser writes. These safeguards do not authenticate users.
+- Hold immutable review tickets in bounded memory so preflight writes nothing. A ticket expires after 30 minutes, is consumed once and cannot authorize different destinations or newly missing files. Persist the approved job through the existing Store.
+- Recheck the exact mount and marker snapshot on confirmation. An unpaired marker requires explicit adoption. Add files analyzes the catalog SHA directly so an upstream branch advance cannot change a local addition.
+- Stream queue invalidations only to active download views. The server coalesces updates and stops on the final snapshot. Idle pages have no background polling.
 
 - Use modernc.org/sqlite with one connection, a private appdata directory lock, WAL, FULL synchronous commits and foreign keys. Versioned migrations run in a transaction. SQLite online backup includes committed WAL contents in a standalone database.
 - Schema v2 persists backup retention with a default of seven. Apply changes on the next successful backup. Use the catalog creation sequence and verify file identity, modification time and size before cleanup. Never select deletion candidates by filename pattern or assume ownership of pre-upgrade backups.
@@ -103,7 +114,6 @@ Milestone 1 checked 28 research links successfully (GitHub source files via raw 
 
 ## Remaining sequence and acceptance checks
 
-5. Web search, analyzer, pickers, dry run, downloads and library.
 6. Scheduler, diffs, ignore/pin and safe swap.
 7. Restore UI using the catalog APIs, scheduled verify, repair and notifications.
 8. Settings, auth, Hermes REST and API.md.

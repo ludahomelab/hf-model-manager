@@ -59,6 +59,7 @@ type Queue struct {
 	store       Store
 	margin      uint64
 	closed      bool
+	changed     chan struct{}
 	slots       chan struct{}
 	source      source
 	interval    int64
@@ -383,6 +384,7 @@ func (q *Queue) interrupt(id string, cause error) error {
 func (q *Queue) Close() {
 	q.mu.Lock()
 	q.closed = true
+	q.notify()
 	var wait []chan struct{}
 	for _, e := range q.jobs {
 		if e.stop != nil {
@@ -410,6 +412,7 @@ func (q *Queue) transition(e *entry, state State, problem error) error {
 		return err
 	}
 	e.State, e.Problem = j.State, j.Problem
+	q.notify()
 	return nil
 }
 
@@ -420,6 +423,7 @@ func (q *Queue) start(e *entry) {
 	for i, it := range e.Items {
 		e.progress[i] = it.Offset
 	}
+	q.notify()
 	go q.run(ctx, e)
 }
 
@@ -440,6 +444,7 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	defer close(e.done)
+	defer q.notify()
 	e.stop(nil)
 	e.stop = nil
 	e.progress = nil
@@ -634,4 +639,52 @@ func (q *Queue) remove(id string, i int, it Item) error {
 		return err
 	}
 	return dir.Sync()
+}
+
+// Progress contains only display fields. No file lists or ownership data
+// are copied on the hot path of a streaming transfer.
+type Progress struct {
+	ID, Repo, Ref, Commit, Problem string
+	State                          State
+	CreatedAt, RetryAt             time.Time
+	Received, Bytes                int64
+	Files                          int
+	Running                        bool
+}
+
+// Observe atomically takes a snapshot and subscribes to its invalidation.
+// A slow observer coalesces updates without blocking any worker.
+func (q *Queue) Observe() ([]Progress, <-chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]Progress, 0, len(q.jobs))
+	for _, e := range q.jobs {
+		p := Progress{ID: e.ID, Repo: e.Revision.Repo, Ref: e.Revision.Ref, Commit: e.Revision.SHA,
+			State: e.State, Problem: e.Problem, CreatedAt: e.CreatedAt, RetryAt: e.RetryAt, Running: e.stop != nil && !q.closed}
+		for i, it := range e.Items {
+			if it.Reused {
+				continue
+			}
+			p.Bytes += it.File.Size
+			p.Files++
+			if e.progress != nil {
+				p.Received += e.progress[i]
+			} else {
+				p.Received += it.Offset
+			}
+		}
+		out = append(out, p)
+	}
+	if q.changed == nil {
+		q.changed = make(chan struct{})
+	}
+	return out, q.changed
+}
+
+// Called under q.mu. No allocation on updates without a subscriber.
+func (q *Queue) notify() {
+	if q.changed != nil {
+		close(q.changed)
+		q.changed = nil
+	}
 }

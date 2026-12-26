@@ -42,6 +42,7 @@ type Item struct {
 }
 
 type Job struct {
+	CreatedAt           time.Time
 	ID, Library         string
 	Revision            hub.Revision
 	ChoiceIDs, Explicit []string

@@ -1,0 +1,266 @@
+import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount} from './ui.js'
+import {model} from './model.js'
+
+const page = location.pathname.slice(1) || 'search'
+const params = new URLSearchParams(location.search)
+const storage = document.querySelector('#storage')
+const nav = document.querySelector('nav')
+for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library']]) {
+  const current = (page==='model' ? (params.has('folder')?'library':'search') : page)===path
+  nav.append(h('a',{href:'/'+path,'aria-current':current?'page':null},icon(path),label))
+}
+
+function setup(info) {
+  const adopt = info.Action==='adopt'
+  const label = adopt ? 'Adopt existing library' : 'Initialize library'
+  title(label)
+  nav.hidden=true
+  storage.replaceChildren(pill('Setup required','amber'))
+  const m = info.Mount
+  const verify = h('input',{type:'checkbox'})
+  const checked = h('input',{type:'checkbox'})
+  const submit = button(label,async () => {
+    const report = await api('confirm',{Action:info.Action,Confirmation:info.Confirmation,Verify:verify.checked})
+    if (!adopt) {location.replace('/search');return}
+    main.replaceChildren(h('section','panel setup',
+      h('span','emblem success',icon('check')),
+      heading('Library adopted',count(report.Models,'model')+' imported · '+count(report.FilesChecked,'file')+' checked · '+report.HashesChecked+' hashes checked'),
+      report.Skipped?.length ? h('div','skipped',h('h2',null,'Skipped models'),
+        h('p',null,'These models need repair or a new download. Their files were left untouched.'),
+        report.Skipped.map(s=>h('div','notice',h('strong',null,s.Folder),h('div',null,s.Reason)))) : null,
+      link('Open library','/library','button primary')))
+    storage.replaceChildren(pill('Connected','green'))
+    window.scrollTo(0,0)
+  },'button primary','check')
+  submit.disabled=true
+  checked.onchange=()=>{submit.disabled=!checked.checked}
+  main.replaceChildren(h('section','panel setup',
+    h('span','emblem',icon('drive')),
+    heading(label,adopt ? 'A library marker was found. Confirm the ID to rebuild the catalog from the models on this drive.' :
+      'Check the storage below. Initialization writes a small marker to identify this library on future starts.'),
+    h('div','inset',line('Models mount',m.Path),line('Source',m.Source),line('Device',m.Device),
+      line('Mount ID',m.ID),line('File system',m.Filesystem),line('Root',m.Root),
+      line('Free space',size(m.Available)+' of '+size(m.Capacity)),
+      adopt && line('Library ID',h('code',null,info.LibraryID))),
+    adopt && h('label','check',verify,'Also verify file hashes. This reads every model file.'),
+    h('label','check',checked,adopt?'I confirm this is my existing library.':'I confirm this is the correct models drive.'),
+    h('div','actions',submit)))
+}
+
+function storageError(e) {
+  storage.replaceChildren(pill('Offline','amber'))
+  main.replaceChildren(h('section','panel setup',h('span','emblem',icon('drive')),
+    heading('Check your storage',e.message),
+    h('div','actions',button('Retry storage',async()=>{await api('connect',{});location.reload()},'button primary'))))
+}
+
+function search() {
+  title('Search')
+  const query=params.get('q')||''
+  const format=params.get('format')||'all'
+  const input=h('input',{name:'q',type:'search',value:query,placeholder:matchMedia('(max-width: 740px)').matches?'Name or owner/model':'Search models or enter owner/model',maxlength:512,'aria-label':'Search models'})
+  const filters = h('div',{class:'segments',role:'group','aria-label':'Filter by format'})
+  for (const name of ['All','GGUF','MLX','safetensors']) {
+    const value=name.toLowerCase()
+    const radio=h('input',{type:'radio',name:'format',value,checked:value===format})
+    filters.append(h('label',null,radio,h('span',null,name)))
+  }
+  const form=h('form',{class:'searchbar panel',action:'/search'},
+    h('label','searchinput',icon('search'),input),filters,
+    h('button',{class:'button primary',type:'submit'},'Search',icon('arrow')))
+  const results=h('div','results')
+  const countLabel=muted('')
+  const status=h('div',{class:'load',role:'status'})
+  const table=h('div','panel resultsTable',h('div','result tablehead',
+    h('span',null,'Model'),h('span',null,'Format'),h('span',null,'Downloads'),h('span',null,'Likes')))
+  const direct=/^[\w][\w.-]*\/[\w][\w.-]*$/.test(query)
+  main.replaceChildren(heading('Search models','Find public models on Hugging Face and choose the files to keep locally.'),form,
+    direct && link('Open '+query+' directly →',url('/model',{repo:query}),'textlink direct') || '',
+    h('div','between sectionTitle',h('h2',null,query?'Results for “'+query+'”':'Browse models'),countLabel),
+    results,status)
+  let total=0
+  async function load(cursor='') {
+    status.textContent='Searching Hugging Face…'
+    try {
+      const res=await api(url('search',{q:query,format,cursor}))
+      for (const m of res.Models||[]) {
+        const [owner,name]=m.ID.split('/')
+        const tags=new Set((m.Tags||[]).map(t=>t.toLowerCase()))
+        const formats=['GGUF','MLX','safetensors'].filter(x=>tags.has(x.toLowerCase()))
+        table.append(h('a',{class:'result',href:url('/model',{repo:m.ID})},
+          h('div','identity',badge(owner),h('div','break',h('strong',null,name||owner),muted(owner))),
+          h('div','formats',formats.length ? formats.map(f=>pill(f,f.toLowerCase())) : muted('—')),
+          h('span',{class:'stat',title:m.Downloads+' downloads'},icon('downloads'),compact(m.Downloads)),
+          h('span',{class:'stat',title:m.Likes+' likes'},icon('heart'),compact(m.Likes)),icon('right')))
+        total++
+      }
+      results.replaceChildren(total?table:empty('search','No matches','Check the spelling or try another format.'))
+      countLabel.textContent=count(total,'model')+' shown'
+      status.replaceChildren(...(res.Next ? [button('Show more models',()=>load(res.Next))] : []))
+    } catch(e) {status.replaceChildren(errorBox(e),button('Try again',()=>load(cursor)))}
+  }
+  return load()
+}
+
+function library(data) {
+  title('Library')
+  const models=data.Models||[]
+  const m=data.Mount
+  const total=files=>files.reduce((s,f)=>s+f.Size,0)
+  const bytes=models.reduce((s,v)=>s+total(v.Files),0)
+  main.replaceChildren(h('div','between pagehead',heading('Library','Models installed on your local storage.'),
+    link([icon('plus'),'Find models'],'/search','button primary')),
+    h('div','panel stats',
+      h('div',null,muted('Installed models'),h('strong',null,models.length)),
+      h('div',null,muted('Library size'),h('strong',null,size(bytes))),
+      h('div','pool',h('div','between',muted('Models pool'),h('b',null,size(m.Available)+' free')),
+        h('progress',{max:m.Capacity,value:m.Capacity-m.Available,'aria-label':'Used storage'}),
+        muted(size(m.Capacity-m.Available)+' used of '+size(m.Capacity)))),
+    h('div','sectionTitle',h('h2',null,'Installed models')))
+  if (!models.length) {main.append(empty('library','Your library is empty','Search for a model to start your first download.'));return}
+  for (const v of models) {
+    const r=v.Revision
+    const files=h('details','files',h('summary',null,icon('right'),'View '+count(v.Files.length,'file')))
+    files.ontoggle=()=>{if(files.open && files.childElementCount===1) files.append(h('div','sub commit','Commit',h('code',null,r.SHA)),...v.Files.map(fileRow))}
+    main.append(h('article','panel libraryItem',
+      h('div','between',row(badge(r.Repo.split('/')[0]),h('div','break',
+        h('h3',null,r.Repo),h('div','sub',icon('branch'),r.Ref,h('code',{title:r.SHA},r.SHA.slice(0,12))))),
+        h('strong','amount',size(total(v.Files)))),
+      h('div','sub path',icon('folder'),m.Path+'/'+v.Folder),
+      h('div','libraryActions',files,link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small'))))
+  }
+}
+
+const states={
+  queued:'Queued',transferring:'Downloading',waiting_retry:'Retrying',paused:'Paused',waiting_storage:'Storage unavailable',
+  waiting_space:'Waiting for space',failed:'Failed',publishing:'Publishing',recovery_required:'Publication interrupted',
+  canceling:'Canceling',canceled:'Canceled',complete:'Complete'
+}
+const guidance={
+  waiting_storage:'Check the mounts and marker, retry storage, then resume.',
+  waiting_space:'Free space on the models drive and resume.',
+  failed:'Check the connection and file access before resuming.',
+  paused:'Resume when ready, or cancel to discard the partial download.',
+  recovery_required:'Check free space and file access, then resume publication. This job cannot be canceled.',
+  canceling:'Check storage, then retry cancellation.'
+}
+async function downloads() {
+  title('Downloads')
+  const list=h('div','jobList')
+  const samples=new Map()
+  const meters=new Map()
+  let previousLayout
+  let stream
+  main.replaceChildren(h('div','between pagehead',heading('Downloads','Track transfers and manage your queue.'),
+    link([icon('search'),'Find models'],'/search')),list)
+  function updateMeter(j) {
+    const done=j.State==='complete'
+    const now=performance.now()
+    const prev=samples.get(j.ID)
+    let speed=''
+    if (j.State==='transferring') {
+      if (!prev) samples.set(j.ID,{time:now,n:j.Received})
+      else {
+        speed=prev.speed||''
+        if (now-prev.time>=500) {
+          const delta=Math.max(0,j.Received-prev.n)
+          speed=size(delta*1000/(now-prev.time))+'/s'
+          samples.set(j.ID,{time:now,n:j.Received,speed})
+        }
+      }
+    } else samples.delete(j.ID)
+    const percent=done?100:Math.min(100,Math.floor(100*j.Received/(j.Bytes||1)))
+    const meter=meters.get(j.ID)
+    meter.bar.value=percent
+    meter.percent.textContent=percent+'%'
+    meter.amount.textContent=size(j.Received)+' of '+size(j.Bytes)
+    meter.speed.textContent=speed
+  }
+  function job(j) {
+    const done=j.State==='complete'
+    const meter={bar:h('progress',{max:100,'aria-label':j.Repo+' progress'}),
+      percent:h('b'),amount:muted(''),speed:h('b','accent')}
+    meters.set(j.ID,meter)
+    updateMeter(j)
+    const controls=h('div','controls')
+    function action(verb,label) {
+      controls.append(button(label,async()=>{
+        if (verb==='cancel' && !confirm('Cancel this download and remove its unfinished files? Installed files will stay in place.')) return
+        stream?.close()
+        try { watch(await api('control',{ID:j.ID,Action:verb})) }
+        catch(e) {watch(await api('jobs'));list.prepend(errorBox(e))}
+      },'button small '+(verb==='cancel'?'danger':''),verb))
+    }
+    if (['queued','transferring','waiting_retry'].includes(j.State)) action('pause','Pause')
+    if (!j.Running && !['complete','canceled','canceling'].includes(j.State)) action('resume','Resume')
+    if (!['complete','canceled','publishing','recovery_required','canceling'].includes(j.State)) action('cancel','Cancel')
+    if (j.State==='canceling' && !j.Running) action('cancel','Retry cancellation')
+    if (done) controls.append(link('Open library','/library','textlink'))
+    const tone=done?'green':j.State==='transferring'?'blue':j.Problem?'amber':''
+    return h('article','panel job',
+      h('div','between',row(badge(j.Repo.split('/')[0]),h('div','break',h('h3',null,j.Repo),
+        h('div','sub',icon('branch'),j.Ref+' · '+count(j.Files,'file')))),pill(states[j.State],tone)),
+      meter.bar,
+      h('div','between',row(meter.percent,meter.amount,meter.speed),controls),
+      j.State==='publishing' && h('p',null,'Publishing verified files. This step cannot be canceled.'),
+      j.Problem && h('div','notice',j.Problem,' ',j.State==='waiting_retry'?'Next attempt at '+new Date(j.RetryAt).toLocaleTimeString():guidance[j.State]))
+  }
+  function draw(data) {
+    const jobs=data.Jobs||[]
+    jobs.sort((a,b)=>Number(b.Running)-Number(a.Running)||b.CreatedAt.localeCompare(a.CreatedAt)||a.ID.localeCompare(b.ID))
+    // Keep control buttons and keyboard focus intact during progress events.
+    const layout=JSON.stringify(jobs.map(j=>[j.ID,j.State,j.Running,j.Problem,j.RetryAt]))
+    if (layout===previousLayout) {
+      for(const j of jobs) if (j.Running) updateMeter(j)
+      return
+    }
+    previousLayout=layout
+    meters.clear()
+    const active=jobs.filter(j=>!['complete','canceled'].includes(j.State))
+    const history=jobs.filter(j=>['complete','canceled'].includes(j.State))
+    list.replaceChildren()
+    if(!jobs.length) list.append(empty('downloads','No downloads yet','Choose files on a model page and review the download to get started.'))
+    for (const [label,items] of [['Queue',active],['History',history]]) {
+      if(items.length) list.append(h('div','sectionTitle',row(h('h2',null,label),pill(items.length))),...items.map(job))
+    }
+  }
+  function watch(data) {
+    draw(data)
+    if (!data.Active) return
+    const source=new EventSource('/ui/events')
+    stream=source
+    source.onmessage=e=>{
+      if (source!==stream) return
+      const data=JSON.parse(e.data)
+      draw(data)
+      if (!data.Active) stream.close()
+    }
+    source.onerror=()=>{
+      if (source!==stream) return
+      source.close()
+      list.prepend(errorBox(new Error('Live progress disconnected. Reload to reconnect.')))
+    }
+  }
+  window.addEventListener('pagehide',()=>stream?.close())
+  watch(await api('jobs'))
+}
+
+async function start() {
+  let info
+  try {info=await api('state')} catch(e){storageError(e);return}
+  setMount(info.Mount.Path)
+  if(info.Action) { setup(info);return }
+  storage.replaceChildren(icon('drive'),size(info.Mount.Available)+' free')
+  try {
+    if (page==='search') await search()
+    if (page==='model') {
+      main.replaceChildren(h('p',{role:'status'},'Analyzing model files…'))
+      await model(params)
+    }
+    if (page==='library') library(await api('library'))
+    if (page==='downloads') await downloads()
+  } catch(e) {
+    main.replaceChildren(errorBox(e),h('div','actions',button('Try again',()=>location.reload()),link('Back to search','/search','textlink')))
+  }
+}
+start()

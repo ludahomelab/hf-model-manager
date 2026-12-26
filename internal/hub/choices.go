@@ -88,7 +88,7 @@ func groups(names []string) []weightSet {
 			pos, _ := strconv.Atoi(m[2])
 			count, _ := strconv.Atoi(m[3])
 			if count != len(set.paths) {
-				set.reason = fmt.Sprintf("incomplete or inconsistent shard set for %s: found %d files, declared %d", p, len(set.paths), count)
+				set.reason = fmt.Sprintf("incomplete or inconsistent shard set for %s (found %d of %d). Choose another file or revision.", p, len(set.paths), count)
 				break
 			}
 			if pos != j+1 {
