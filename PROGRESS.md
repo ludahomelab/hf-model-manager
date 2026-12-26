@@ -6,8 +6,9 @@
 
 ## Milestone 3 checks and findings
 
-- Go 1.26.12 on Linux amd64. The ordinary suite has 44 top-level tests (25 downloader, 19 Hub). go test ./..., go vet ./... and go build ./... passed. The full race suite and the opt-in live Xet test with race detection passed after PR review. Statement coverage was 81.4% for download and 93.3% for hub.
+- Go 1.26.12 on Linux amd64. The ordinary suite has 46 top-level tests (27 downloader, 19 Hub). go test ./..., go vet ./... and go build ./... passed. The full race suite and the opt-in live Xet test with race detection passed after PR review. Statement coverage was 81.8% for download and 93.3% for hub.
 - PR #3 review tests use Go’s virtual clock to simulate a two-minute outage after six bytes, recover automatically by range, enforce a configurable retry deadline across restart, and expire a job without retrying early during a long 429 cooldown. The mount test simulates adding 1 TiB and verifies the session stays valid.
+- Reproduced a second outage failing after the first deadline elapsed. The regression test now checks the persisted reset at byte six, a fresh retry window on the later outage and successful automatic range resume. A separate test verifies that creating an empty part and failing a checkpoint save preserve the old retry window, while a successful save preserves any active cooldown.
 - Mock cases include restart with an unsynced tail and a corrupted prefix, lost and restored share, replaced marker, mount change, 200/416 and wrong or correct 206 ranges, wrong digest, Git blob SHA-1, 429, credential stripping, symlinks, path collisions, concurrent reservations, ENOSPC at sync and rename, EXDEV, pause before a regular checkpoint, transfer versus publication cancellation, foreign parts, no-overwrite conflicts and recovery after rename.
 - The real mount guard rejects the ordinary temporary directory. Only package-internal test helpers substitute a temporary directory description for the mountpoint check and use the internal queue constructor for same-device fixtures. The public initializer and session opener always inspect Linux mountinfo. No environment variable, flag or template setting disables this. The Cloud process lacks mount privileges. Actual Unraid bind mounts, btrfs allocation behavior, SMB readers and physical power-loss recovery still need hardware checks.
 - Development caught incompatible O_NONBLOCK and O_PATH flags during live publication and an overly broad retry rule that treated filesystem errors as network failures. Fixed both and reran the affected checks.
@@ -23,13 +24,13 @@ One-off Cloud measurement for [DistilBERT](https://huggingface.co/distilbert/dis
 | Single stream | 25.116 s | 10.67 | Whole SHA-256 matched lfs.oid |
 | Four concurrent ranges | 6.156 s | 43.53 | Four exact 206 responses, each 66,988,692 bytes and matching its single-stream quarter hash |
 
-Total public model data was 537,724,992 bytes including both large passes and four tiny transfers (initial publication error plus three successful runs). Small metadata requests were also well within the 1 GB budget. No token required and no domain blocked.
+Total public model data was 538,178,856 bytes including both large passes and five tiny transfers (initial publication error plus four successful runs). Small metadata requests were also well within the 1 GB budget. No token required and no domain blocked.
 
 **Approved and deferred until after milestone 10.** Parallel ranges will be opt-in and off by default. Measure single-stream speed on the Unraid node first. The 4.08× cloud speedup was a single proxy-mediated comparison. Out-of-order writes may fragment extents and reduce btrfs compression. Safe resume needs durable per-range state and ordered verification. The benchmark was separate from the app. Production still uses one stream per file.
 
 ## Decision log
 
-- Replace three retries with a persistent per-job deadline starting at the first transient network, 5xx or 429 failure. Options.RetryWindow defaults to one hour so brief overnight outages can recover unattended. Jittered exponential waits cap at two minutes unless the server specifies a longer delay. Only 429 cooldowns apply to other jobs.
+- Replace three retries with a persistent per-job deadline starting at the first transient network, 5xx or 429 failure. Options.RetryWindow defaults to one hour per outage. Reset Attempts, RetryAt, RetryUntil and expired RateLimitUntil in the same save as the first advancing offset so a later interruption gets a fresh budget. Jittered exponential waits cap at two minutes unless the server specifies a longer delay. Only 429 cooldowns apply to other jobs.
 - Compare mount ID, device, source, filesystem, root and inode. Exclude capacity and availability so pool expansion preserves the session.
 - Plan catalog-based reuse in milestone 4 so adding picks to an existing model leaves shared files untouched.
 

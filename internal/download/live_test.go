@@ -55,5 +55,5 @@ func TestLiveXet(t *testing.T) {
 	if int64(len(b)) != f.Size || hex.EncodeToString(sum[:]) != f.Hash {
 		t.Fatal("published file differs from LFS tree digest")
 	}
-	t.Logf("%s %s %d bytes %x, retries %d", rev.Repo, rev.SHA, len(b), sum, j.Attempts)
+	t.Logf("%s %s %d bytes %x", rev.Repo, rev.SHA, len(b), sum)
 }

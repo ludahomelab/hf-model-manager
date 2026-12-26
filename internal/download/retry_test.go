@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ludahomelab/hf-model-manager/internal/hub"
+	"golang.org/x/sys/unix"
 )
 
 // Use the real queue, checkpoint store and timers with a virtual clock and
@@ -18,6 +19,7 @@ func TestTwoMinuteOutage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := testLibrary(t)
 		start := time.Now()
+		retries := 0
 		src := newSource("")
 		src.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
 			res := &http.Response{Request: r, Header: make(http.Header), ContentLength: int64(len(data)), StatusCode: 200}
@@ -28,6 +30,7 @@ func TestTwoMinuteOutage(t *testing.T) {
 				res.Body = io.NopCloser(strings.NewReader(data[:6]))
 				return res, nil
 			}
+			retries++
 			if r.Header.Get("Range") != "bytes=6-" {
 				t.Errorf("unexpected range: %s", r.Header.Get("Range"))
 			}
@@ -48,7 +51,7 @@ func TestTwoMinuteOutage(t *testing.T) {
 		id := enqueue(t, q)
 		j, err := q.Wait(t.Context(), id)
 		elapsed := time.Since(start)
-		if err != nil || j.State != Complete || j.Attempts <= 3 || elapsed < 2*time.Minute || elapsed >= 4*time.Minute || !j.RetryUntil.Equal(start.Add(time.Hour)) {
+		if err != nil || j.State != Complete || retries <= 3 || j.Attempts != 0 || elapsed < 2*time.Minute || elapsed >= 4*time.Minute || !j.RetryUntil.IsZero() {
 			t.Fatalf("after %v: %+v, %v", elapsed, j, err)
 		}
 		content(t, final(l), data)
@@ -127,4 +130,118 @@ func TestRateLimitBeyondRetryWindow(t *testing.T) {
 			t.Fatalf("after %s, calls=%d: %+v, %v", time.Since(start), calls, j, err)
 		}
 	})
+}
+
+func TestDurableProgressRestartsRetryWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lib := testLibrary(t)
+		store := newStore(t, t.TempDir())
+		const window = 10 * time.Second
+		start := time.Now()
+		calls := 0
+		src := newSource("")
+		src.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			res := &http.Response{Request: r, Header: make(http.Header), ContentLength: int64(len(data)), StatusCode: 200}
+			switch calls {
+			case 1:
+				res.StatusCode = 429
+				res.Header.Set("Retry-After", "1")
+				res.Body = http.NoBody
+			case 2:
+				// Checkpoint six bytes, then lose the connection after the original
+				// window has expired, but before the stalled-stream timer fires.
+				reader, writer := io.Pipe()
+				time.AfterFunc(window, func() { writer.CloseWithError(errors.New("second outage")) })
+				res.Body = io.NopCloser(io.MultiReader(strings.NewReader(data[:6]), reader))
+			case 3:
+				if r.Header.Get("Range") != "bytes=6-" {
+					t.Errorf("wrong offset: %s", r.Header.Get("Range"))
+				}
+				res.StatusCode = http.StatusPartialContent
+				res.Header.Set("Content-Range", "bytes 6-15/16")
+				res.ContentLength = 10
+				res.Body = io.NopCloser(strings.NewReader(data[6:]))
+			default:
+				return nil, errors.New("unexpected request")
+			}
+			return res, nil
+		})
+		q, err := newQueue(lib, store, Options{RetryWindow: window}, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer q.Close()
+		q.interval = 4
+		id := enqueue(t, q)
+		synctest.Wait()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		saved, err := store.Load()
+		if err != nil || len(saved) != 1 {
+			t.Fatal(saved, err)
+		}
+		j := saved[0]
+		if j.Items[0].Offset != 6 || j.Attempts != 0 || !j.RetryUntil.IsZero() || !j.RetryAt.IsZero() || !j.RateLimitUntil.IsZero() {
+			t.Errorf("recovered checkpoint retained retry state: %+v", j)
+		}
+		time.Sleep(window)
+		synctest.Wait()
+		j = q.Jobs()[0].Job
+		if j.State != WaitingRetry || j.Attempts != 1 || !j.RetryUntil.Equal(start.Add(time.Second+2*window)) {
+			t.Fatalf("second outage did not get a new window: %+v", j)
+		}
+		j, err = q.Wait(t.Context(), id)
+		if err != nil || j.State != Complete || calls != 3 {
+			t.Fatal(j, err, calls)
+		}
+		content(t, final(lib), data)
+	})
+}
+
+type failCheckpoint struct{ Store }
+
+func (failCheckpoint) Save(Job) error { return errors.New("checkpoint write failed") }
+
+func TestRetryResetRequiresCommittedBytes(t *testing.T) {
+	lib := testLibrary(t)
+	store := newStore(t, t.TempDir())
+	q := &Queue{lib: lib, store: store, syncPart: syncEntry}
+	f, err := openChild(lib.dir, ".test.part", unix.O_CREAT|unix.O_EXCL|unix.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	owner, err := identity(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := Item{File: selection().Files[0], Owner: owner}
+	deadline := time.Now().Add(time.Minute)
+	e := &entry{Job: Job{ID: randomID(), Items: []Item{it}, Attempts: 2, RetryUntil: deadline, RateLimitUntil: deadline}}
+	if err = q.checkpoint(e, 0, it, f, lib.dir); err != nil {
+		t.Fatal(err)
+	}
+	if e.Attempts != 2 || e.RetryUntil != deadline {
+		t.Fatal("empty part reset retry window")
+	}
+	if _, err = f.WriteString(data[:6]); err != nil {
+		t.Fatal(err)
+	}
+	it.Offset = 6
+	q.store = failCheckpoint{store}
+	if err = q.checkpoint(e, 0, it, f, lib.dir); err == nil || e.Items[0].Offset != 0 || e.Attempts != 2 || e.RetryUntil != deadline {
+		t.Fatal("failed save changed offset or retry state", e.Job, err)
+	}
+	q.store = store
+	if err = q.checkpoint(e, 0, it, f, lib.dir); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Load()
+	if err != nil || len(saved) != 1 {
+		t.Fatal(saved, err)
+	}
+	if saved[0].Attempts != 0 || !saved[0].RetryUntil.IsZero() || !saved[0].RateLimitUntil.Equal(deadline) {
+		t.Fatal("active rate limit must survive retry reset", saved[0])
+	}
 }

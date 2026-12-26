@@ -51,10 +51,20 @@ type Job struct {
 	Items          []Item
 	State          State
 	Problem        string
-	Attempts       int
+	Attempts       int // Consecutive retries since the last durable progress.
 	RetryAt        time.Time
 	RetryUntil     time.Time // Last allowed retry time, retained across process restarts.
 	RateLimitUntil time.Time // Only a 429 should delay unrelated jobs.
+}
+
+// resetRetries starts a fresh budget without bypassing an active Hub cooldown.
+func (j *Job) resetRetries() {
+	j.Attempts = 0
+	j.RetryAt = time.Time{}
+	j.RetryUntil = time.Time{}
+	if !j.RateLimitUntil.After(time.Now()) {
+		j.RateLimitUntil = time.Time{}
+	}
 }
 
 // Store implementations provide single-writer access, durable atomic replacement

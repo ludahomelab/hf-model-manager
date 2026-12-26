@@ -341,9 +341,7 @@ func (q *Queue) Resume(id string) error {
 			return err
 		}
 	}
-	e.Attempts = 0
-	e.RetryAt = time.Time{}
-	e.RetryUntil = time.Time{}
+	e.resetRetries()
 	if err := q.transition(e, next, nil); err != nil {
 		return err
 	}
@@ -516,7 +514,7 @@ func waitForRetry(ctx context.Context, next, until time.Time) error {
 	return nil
 }
 
-// Called with q.mu held. Retain the original deadline across every retry.
+// Called with q.mu held. Retain the deadline until a checkpoint advances.
 func (q *Queue) scheduleRetry(e *entry, failure error) error {
 	delay, retry := retryDelay(failure, e.Attempts)
 	if !retry {

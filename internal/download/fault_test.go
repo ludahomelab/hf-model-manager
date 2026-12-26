@@ -186,7 +186,7 @@ func TestRedirectsAndBackoff(t *testing.T) {
 		}
 	})
 	j := wait(t, q, enqueue(t, q), Complete)
-	if j.Attempts != 1 || requests.Load() != 3 {
+	if j.Attempts != 0 || !j.RateLimitUntil.IsZero() || requests.Load() != 3 {
 		t.Fatal(j, requests.Load())
 	}
 	content(t, final(l), data)

@@ -46,12 +46,21 @@ func (q *Queue) checkpoint(e *entry, i int, it Item, f, dir *os.File) error {
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	// Store the retry reset with the advancing offset. Creating a part or
+	// rechecking its existing prefix does not count as progress.
 	old := e.Items[i]
-	e.Items[i] = it
-	if err := q.store.Save(e.Job); err != nil {
+	candidate := e.Job
+	if it.Offset > old.Offset {
+		candidate.resetRetries()
+	}
+	// Items shares the backing slice with e.Job under q.mu.
+	candidate.Items[i] = it
+	if err := q.store.Save(candidate); err != nil {
 		e.Items[i] = old
 		return err
 	}
+	e.Attempts, e.RetryAt = candidate.Attempts, candidate.RetryAt
+	e.RetryUntil, e.RateLimitUntil = candidate.RetryUntil, candidate.RateLimitUntil
 	return nil
 }
 
