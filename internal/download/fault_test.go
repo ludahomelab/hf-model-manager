@@ -106,7 +106,7 @@ func TestStorageIsolation(t *testing.T) {
 	l := testLibrary(t)
 	directory := t.TempDir()
 	store := newStore(t, directory)
-	if second, err := OpenStore(directory); err == nil {
+	if second, err := openCatalog(directory, describe); err == nil {
 		second.Close()
 		t.Fatal("second writer admitted")
 	}
@@ -136,7 +136,9 @@ func TestStorageIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := queue(t, l, store, full)
-	wait(t, q, enqueue(t, q), Failed)
+	if _, err := q.Enqueue(selection()); err == nil {
+		t.Fatal("symlink accepted")
+	}
 	missing(t, filepath.Join(outside, "model"))
 }
 

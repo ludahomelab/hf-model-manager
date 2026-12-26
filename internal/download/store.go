@@ -1,12 +1,6 @@
 package download
 
 import (
-	"encoding/json"
-	"errors"
-	"fmt"
-	"os"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/ludahomelab/hf-model-manager/internal/hub"
@@ -43,18 +37,20 @@ type Item struct {
 	Owner       Identity
 	Offset      int64
 	Published   bool
+	Reused      bool // Already installed. Never owned by this job.
 }
 
 type Job struct {
-	ID, Library    string
-	Revision       hub.Revision
-	Items          []Item
-	State          State
-	Problem        string
-	Attempts       int // Consecutive retries since the last durable progress.
-	RetryAt        time.Time
-	RetryUntil     time.Time // Last allowed retry time, retained across process restarts.
-	RateLimitUntil time.Time // Only a 429 should delay unrelated jobs.
+	ID, Library         string
+	Revision            hub.Revision
+	ChoiceIDs, Explicit []string
+	Items               []Item
+	State               State
+	Problem             string
+	Attempts            int // Consecutive retries since the last durable progress.
+	RetryAt             time.Time
+	RetryUntil          time.Time // Last allowed retry time, retained across process restarts.
+	RateLimitUntil      time.Time // Only a 429 should delay unrelated jobs.
 }
 
 // resetRetries starts a fresh budget without bypassing an active Hub cooldown.
@@ -72,85 +68,5 @@ func (j *Job) resetRetries() {
 type Store interface {
 	Load() ([]Job, error)
 	Save(Job) error
-}
-
-// FileStore is a temporary backend for a private checkpoint directory under
-// /data. Open it once, and Close it only after the queue has shut down.
-type FileStore struct {
-	dir *os.File
-	mu  sync.Mutex
-}
-
-func OpenStore(directory string) (*FileStore, error) {
-	dir, err := openDir(directory)
-	if err != nil {
-		return nil, err
-	}
-	if err = unix.Flock(int(dir.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		dir.Close()
-		return nil, err
-	}
-	return &FileStore{dir: dir}, nil
-}
-
-func (s *FileStore) Close() error { return s.dir.Close() }
-
-func (s *FileStore) Save(j Job) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !validID(j.ID) {
-		return errors.New("bad checkpoint ID")
-	}
-	temp := "." + randomID() + ".tmp"
-	f, err := openChild(s.dir, temp, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	fd := int(s.dir.Fd())
-	defer unix.Unlinkat(fd, temp, 0)
-	if err = json.NewEncoder(f).Encode(j); err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	if err = unix.Renameat(fd, temp, fd, j.ID+".json"); err != nil {
-		return err
-	}
-	return s.dir.Sync()
-}
-
-func (s *FileStore) Load() ([]Job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	dir, err := openChild(s.dir, ".", unix.O_DIRECTORY|unix.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	names, err := dir.Readdirnames(-1)
-	if err != nil {
-		return nil, err
-	}
-	var jobs []Job
-	for _, name := range names {
-		if !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		f, err := openChild(s.dir, name, unix.O_RDONLY, 0)
-		if err != nil {
-			return nil, err
-		}
-		var j Job
-		err = json.NewDecoder(f).Decode(&j)
-		f.Close()
-		if err != nil || !validID(j.ID) || j.ID+".json" != name {
-			return nil, fmt.Errorf("invalid checkpoint %s", name)
-		}
-		jobs = append(jobs, j)
-	}
-	return jobs, nil
+	Installed(folder string) (*Manifest, error)
 }

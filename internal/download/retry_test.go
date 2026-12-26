@@ -206,6 +206,9 @@ func (failCheckpoint) Save(Job) error { return errors.New("checkpoint write fail
 func TestRetryResetRequiresCommittedBytes(t *testing.T) {
 	lib := testLibrary(t)
 	store := newStore(t, t.TempDir())
+	if err := store.pair(lib); err != nil {
+		t.Fatal(err)
+	}
 	q := &Queue{lib: lib, store: store, syncPart: syncEntry}
 	f, err := openChild(lib.dir, ".test.part", unix.O_CREAT|unix.O_EXCL|unix.O_RDWR, 0600)
 	if err != nil {
@@ -218,7 +221,7 @@ func TestRetryResetRequiresCommittedBytes(t *testing.T) {
 	}
 	it := Item{File: selection().Files[0], Owner: owner}
 	deadline := time.Now().Add(time.Minute)
-	e := &entry{Job: Job{ID: randomID(), Items: []Item{it}, Attempts: 2, RetryUntil: deadline, RateLimitUntil: deadline}}
+	e := &entry{Job: Job{ID: randomID(), Library: lib.id, Items: []Item{it}, Attempts: 2, RetryUntil: deadline, RateLimitUntil: deadline}}
 	if err = q.checkpoint(e, 0, it, f, lib.dir); err != nil {
 		t.Fatal(err)
 	}

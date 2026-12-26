@@ -1,8 +1,16 @@
 # HF Model Manager • handoff
 
-**Milestone 3 complete for review.** Based on merged main 23cb4b4. Added the Linux library guard, durable file-backed job queue, sequential resumable transfers, space checks and recoverable no-replace publication in internal/download. See DESIGN.md for the package lifecycle. No app UI, Docker deployment or automatic replacement of installed models in this milestone.
+**Milestone 4 complete for review.** Based on merged main 711451f. Added the pure-Go SQLite catalog, one-time job import, persisted library pairing, per-model manifests, additive installs, both recovery paths and online backups in internal/download. See DESIGN.md for the lifecycle and recovery APIs.
 
-**Next task only: milestone 4.** Implement the separate SQLite catalog and per-model manifests. Implement download.Store, migrate any job snapshots, persist library pairing under /data, and coordinate catalog state with publication recovery. Keep the last installed selection separate from pending work. When adding a component, variant or quant, skip existing installed files whose destination and digest (including algorithm) match the catalog. Exclude reused files from space reservations and publication but keep them in the merged manifest. Test shared configs and preserve conflicts for unmanaged or mismatched files. No blocking questions.
+**Next task only is milestone 5.** Build web search, analyzer, pickers, exact dry run, downloads and library. Use the catalog initialization and queue APIs. Show retained and new paths, explicit extras, byte totals and conflicts. RestorePlan is ready for the later restore UI. Staged updates remain milestone 6. No blocking questions.
+
+## Milestone 4 checks and findings
+
+- Go 1.26.12 on Linux amd64. Passed `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, tests and build with CGO_ENABLED=0, `go mod verify` and whitespace checks. 38 top-level downloader/catalog tests and 19 Hub tests. Statement coverage was 82.2% for download and 93.3% for hub.
+- Ran the existing queue suite against real SQLite in temporary directories. Checked WAL, FULL, foreign keys, the single writer and queue, stored pairing after restart, refusal of wrong markers and devices, future schema rejection and rollback of a malformed JSON import. Tested legacy completed installs sharing a folder with a paused job. Part indexes survived migration and the job resumed offline.
+- Simulated a failed final SQLite statement after file and manifest publication. Model and file rows rolled back together and reopening completed the durable intent without HTTP. Verified merged Transformers, Diffusers and GGUF selections, retained extras and policy, zero duplicate transfers, space accounting, pending work isolation, missing files and conflicts with foreign files, changed digests, same-size corruption and foreign manifests.
+- Removed access to the original pool and restored a non-main selection from SQLite onto empty replacement storage. Rebuilt an empty catalog from surviving manifests with and without hashing. Verified rollback on missing or wrong-size files, digest failures, path tampering and symlinks. Restored a standalone online backup while the source WAL held commits, verified later commits were excluded and passed SQLite integrity_check.
+- During development the first sidecar check passed a creation mode to an O_PATH open, causing Linux EINVAL. Fixed the mode and reran the suite. Tests use private constructors for temporary same-device fixtures. Production still requires independent mounts. Mock HTTP only, no public model transfers or blocked domains. No main package or Docker work this milestone. Real Unraid pool replacement, power cuts, SMB and performance checks remain on the hardware checklist.
 
 ## Milestone 3 checks and findings
 
@@ -30,11 +38,16 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 
 ## Decision log
 
+- Use modernc.org/sqlite with one connection, a private appdata directory lock, WAL, FULL synchronous commits and foreign keys. Versioned migrations run in a transaction. SQLite online backup includes committed WAL contents in a standalone database.
+- Retire the JSON writer. Import snapshots once from /data and /data/jobs by default, with an explicit relative directory option because the old backend had no mandatory path. Keep originals inert. Preserve older selections as exact explicit paths because choice IDs were absent. Verify and group completed jobs before publishing their manifest.
+- Keep installed rows separate from job snapshots. Publish the synced manifest last and retain the publishing intent through the SQLite completion transaction. Replay closes the gap between two independent filesystems.
+- Merge additions only at the installed commit to keep restore reproducible. Rehash retained files locally to catch same-size modifications, with extra disk reads as the cost. Preserve all earlier picks and exclude reused files from downloads and space reservations.
+- Confirm replacement storage explicitly and isolate previous jobs under their old library ID. Rebuild only into an empty catalog with mandatory size checks and optional full hashes. Manifest recovery restores installed picks alone. Use an independent copy of a closed online backup for job history and custom branch policies.
+
 - Replace three retries with a persistent per-job deadline starting at the first transient network, 5xx or 429 failure. Options.RetryWindow defaults to one hour per outage. Reset Attempts, RetryAt, RetryUntil and expired RateLimitUntil in the same save as the first advancing offset so a later interruption gets a fresh budget. Jittered exponential waits cap at two minutes unless the server specifies a longer delay. Only 429 cooldowns apply to other jobs.
 - Compare mount ID, device, source, filesystem, root and inode. Exclude capacity and availability so pool expansion preserves the session.
-- Plan catalog-based reuse in milestone 4 so adding picks to an existing model leaves shared files untouched.
 
-- Use a Store interface with atomic JSON snapshots now so restart recovery is testable before the milestone 4 SQLite schema exists.
+- Milestone 3 used a Store interface with atomic JSON snapshots to test restart recovery before the SQLite schema existed.
 - Use x/sys for descriptor-relative Linux operations, mount identities and no-replace rename. Use x/text for Unicode case and normalization collision checks.
 - Pin each session and latch identity loss so a replacement mount cannot receive writes from an interrupted job.
 - Persist ownership by inode and birth time. Refuse unrecognized parts rather than deleting other files.
@@ -85,10 +98,9 @@ Milestone 1 checked 28 research links successfully (GitHub source files via raw 
 
 ## Remaining sequence and acceptance checks
 
-4. Catalog, manifests and matching-digest reuse for additions.
 5. Web search, analyzer, pickers, dry run, downloads and library.
 6. Scheduler, diffs, ignore/pin and safe swap.
-7. Catalog restore, scheduled verify, repair and notifications.
+7. Restore UI using the catalog APIs, scheduled verify, repair and notifications.
 8. Settings, auth, Hermes REST and API.md.
 9. Dockerfile, Unraid template, GHCR workflow and GUI/client README including private pulls.
 10. Audit all host and feature requirements, full tests, CPU/RAM measurements and numbered TEST-CHECKLIST.md with exact expected results for Unraid install, Mac/Windows SMB, LM Studio, open clients, power cuts, restoration and image build.
