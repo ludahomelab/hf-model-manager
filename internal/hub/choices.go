@@ -53,8 +53,27 @@ func (c *Choice) estimate(bytes int64) {
 }
 
 type weightSet struct {
-	paths  []string
-	reason string
+	paths []string
+	issue error
+}
+
+// Keep observed counts separate from the diagnostic so the UI can explain
+// an incomplete set without interpreting filenames or parsing error text.
+type incompleteSet struct {
+	path         string
+	found, total int
+}
+
+func (e incompleteSet) Error() string {
+	return fmt.Sprintf("incomplete shard set for %s (found %d of %d)", e.path, e.found, e.total)
+}
+
+func (c *Choice) unavailable(err error) {
+	c.UnavailableReason = err.Error()
+	if parts, ok := err.(incompleteSet); ok {
+		c.MissingParts = parts.total - parts.found
+		c.TotalParts = parts.total
+	}
 }
 
 // Partition first so a broken series cannot suppress unrelated choices.
@@ -80,6 +99,7 @@ func groups(names []string) []weightSet {
 	for i := range sets {
 		set := &sets[i]
 		slices.Sort(set.paths) // five-digit ordinals sort numerically
+		var total, previous int
 		for j, p := range set.paths {
 			m := shard.FindStringSubmatch(p)
 			if m == nil {
@@ -87,26 +107,30 @@ func groups(names []string) []weightSet {
 			}
 			pos, _ := strconv.Atoi(m[2])
 			count, _ := strconv.Atoi(m[3])
-			if count != len(set.paths) {
-				set.reason = fmt.Sprintf("incomplete or inconsistent shard set for %s (found %d of %d). Choose another file or revision.", p, len(set.paths), count)
+			if j > 0 && count != total {
+				set.issue = fmt.Errorf("inconsistent shard count for %s: expected %d", p, total)
 				break
 			}
-			if pos != j+1 {
-				set.reason = fmt.Sprintf("invalid shard position for %s: expected %d", p, j+1)
+			if pos <= previous || pos > count {
+				set.issue = fmt.Errorf("invalid shard position for %s", p)
 				break
 			}
+			total, previous = count, pos
+		}
+		if set.issue == nil && total > len(set.paths) {
+			set.issue = incompleteSet{set.paths[0], len(set.paths), total}
 		}
 	}
 	return sets
 }
 
-func shardIssue(names []string) string {
+func shardIssue(names []string) error {
 	for _, set := range groups(names) {
-		if set.reason != "" {
-			return set.reason
+		if set.issue != nil {
+			return set.issue
 		}
 	}
-	return ""
+	return nil
 }
 
 func weightIndex(name string) bool {
@@ -140,8 +164,8 @@ func indexFiles(p string, sizes map[string]int64, read metadataReader) ([]string
 		}
 	}
 	slices.Sort(names)
-	if reason := shardIssue(names); reason != "" {
-		return nil, fmt.Errorf("%s", reason)
+	if err := shardIssue(names); err != nil {
+		return nil, err
 	}
 	return names, nil
 }
@@ -225,8 +249,8 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 			metadata[folder] = append(metadata[folder], p)
 		}
 	}
-	add := func(id string, names []string, reason string) {
-		c := Choice{ID: id, Family: a.family(id), Paths: slices.Clone(names), UnavailableReason: reason}
+	add := func(id string, names []string, issue error) {
+		c := Choice{ID: id, Family: a.family(id), Paths: slices.Clone(names)}
 		var bytes int64
 		for _, p := range names {
 			bytes += sizes[p]
@@ -247,7 +271,9 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 			c.Paths = append(c.Paths, metadata[path.Dir(id)]...)
 			c.OptionalExtras = extras[path.Dir(id)]
 		}
-		if reason == "" {
+		if issue != nil {
+			c.unavailable(issue)
+		} else {
 			c.estimate(bytes)
 		}
 		a.Choices = append(a.Choices, c)
@@ -255,17 +281,17 @@ func (a *Analysis) buildChoices(components map[string]bool, sizes map[string]int
 	for _, p := range indexes {
 		names, err := indexFiles(p, sizes, read)
 		if err != nil {
-			add(p, nil, err.Error())
+			add(p, nil, err)
 			continue
 		}
 		for _, name := range names {
 			indexed[name] = true
 		}
-		add(p, names, "")
+		add(p, names, nil)
 	}
 	regular = slices.DeleteFunc(regular, func(p string) bool { return indexed[p] })
 	for _, set := range groups(regular) {
-		add(set.paths[0], set.paths, set.reason)
+		add(set.paths[0], set.paths, set.issue)
 	}
 	for _, dir := range sortedKeys(dirs) {
 		a.component(dir, dirs[dir], sizes, read)
@@ -286,7 +312,7 @@ func sortedKeys[V any](m map[string]V) []string {
 func (a *Analysis) component(dir string, paths []string, sizes map[string]int64, read metadataReader) {
 	shared := []string{"model_index.json"}
 	variants := map[string][]string{}
-	issues := map[string]string{}
+	issues := map[string]error{}
 	for _, p := range paths {
 		v := "default"
 		if m := precision.FindStringSubmatch(path.Base(p)); m != nil {
@@ -298,7 +324,7 @@ func (a *Analysis) component(dir string, paths []string, sizes map[string]int64,
 		case weightIndex(p):
 			names, err := indexFiles(p, sizes, read)
 			if err != nil {
-				issues[v] = err.Error()
+				issues[v] = err
 			}
 			variants[v] = append(variants[v], p)
 			variants[v] = append(variants[v], names...)
@@ -331,9 +357,13 @@ func (a *Analysis) component(dir string, paths []string, sizes map[string]int64,
 				weights = append(weights, n)
 			}
 		}
-		if issues[v] == "" {
+		if issues[v] == nil {
 			issues[v] = shardIssue(weights)
 		}
-		a.Choices = append(a.Choices, Choice{UnavailableReason: issues[v], ID: "component:" + dir + ":" + v, Family: "Diffusers", Component: dir, Variant: v, Paths: append(slices.Clone(shared), names...)})
+		c := Choice{ID: "component:" + dir + ":" + v, Family: "Diffusers", Component: dir, Variant: v, Paths: append(slices.Clone(shared), names...)}
+		if err := issues[v]; err != nil {
+			c.unavailable(err)
+		}
+		a.Choices = append(a.Choices, c)
 	}
 }

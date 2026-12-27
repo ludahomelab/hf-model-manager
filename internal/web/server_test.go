@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -12,10 +13,14 @@ import (
 )
 
 func TestBrowserBoundary(t *testing.T) {
-	app := New(download.NewRuntime(t.TempDir(), t.TempDir(), download.Options{}))
+	app, err := New(download.NewRuntime(t.TempDir(), t.TempDir(), download.Options{}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var csrf string
 	for _, path := range []string{"/", "/search", "/model", "/downloads", "/library", "/style.css", "/app.js", "/model.js", "/ui.js", "/logo.svg"} {
 		r := httptest.NewRequest("GET", path, nil)
+		r.Host = "localhost"
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		policy := w.Header().Get("Content-Security-Policy")
@@ -28,12 +33,13 @@ func TestBrowserBoundary(t *testing.T) {
 	}
 	for _, tc := range []struct{ origin, kind, token string }{
 		{"http://other.example", "application/json", csrf}, {"", "application/json", csrf},
-		{"http://example.com", "text/plain", csrf}, {"http://example.com", "application/json", "no"},
+		{"http://localhost", "text/plain", csrf}, {"http://localhost", "application/json", "no"},
 	} {
 		r := httptest.NewRequest("POST", "/ui/confirm", strings.NewReader("{}"))
 		r.Header.Set("Origin", tc.origin)
 		r.Header.Set("Content-Type", tc.kind)
 		r.Header.Set("X-HFMM-CSRF", tc.token)
+		r.Host = "localhost"
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, r)
 		if w.Code != http.StatusForbidden {
@@ -55,5 +61,66 @@ func TestReviewExpiryAndBounds(t *testing.T) {
 	c.entries[len(c.entries)-1].until = time.Now().Add(-time.Minute)
 	if _, err := c.get(id, true); err == nil {
 		t.Fatal("expired review approved")
+	}
+}
+
+func TestHostGuard(t *testing.T) {
+	app, err := New(download.NewRuntime(t.TempDir(), t.TempDir(), download.Options{}), "tower.local, My-NAS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var csrf string
+	request := func(method, path, host string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
+		r.Host = host
+		r.Header.Set("Origin", "http://"+host)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-HFMM-CSRF", csrf)
+		r.Header.Set("X-Forwarded-Host", "localhost")
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		return w
+	}
+	for _, host := range []string{"127.0.0.1:18473", "localhost", "tower.local", "TOWER.local.:18473", "my-nas"} {
+		w := request("GET", "/", host)
+		match := regexp.MustCompile(`name="csrf" content="([^"]+)"`).FindStringSubmatch(w.Body.String())
+		if w.Code != 200 || len(match) != 2 {
+			t.Fatal(host, w.Code)
+		}
+		csrf = match[1]
+	}
+	// Exercise IPv6 too on systems with an assigned IPv6 address.
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range addrs {
+		ip := addr.(*net.IPNet).IP.String()
+		if w := request("GET", "/", net.JoinHostPort(ip, "18473")); w.Code != 200 {
+			t.Fatalf("rejected interface address %s", ip)
+		}
+	}
+	// The POST has a valid token and an Origin matching the hostile Host.
+	// The same plain denial must also cover the shell, static files and SSE.
+	for _, route := range []string{"GET /", "GET /app.js", "GET /ui/state", "GET /ui/events", "POST /ui/confirm", "GET /unknown", "OPTIONS *"} {
+		method, path, _ := strings.Cut(route, " ")
+		w := request(method, path, "attacker.example:18473")
+		if w.Code != http.StatusForbidden || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") ||
+			!strings.Contains(w.Body.String(), "localhost") || strings.Contains(w.Body.String(), csrf) {
+			t.Fatal(route, w.Code, w.Body.String())
+		}
+	}
+	for _, host := range []string{"", "192.0.2.1", "[2001:db8::1]:18473", "localhost.attacker.example", "sub.tower.local", "tower.local:bad", "localhost:65536", "[localhost]", "localhost@attacker.example"} {
+		if w := request("GET", "/", host); w.Code != http.StatusForbidden {
+			t.Errorf("accepted %q", host)
+		}
+	}
+}
+
+func TestHostConfiguration(t *testing.T) {
+	for _, list := range []string{"*", "*.local", ".local", "tower,,nas", "tower:8080", "http://tower", "192.0.2.1", "[::1]", "my server"} {
+		if _, err := New(nil, list); err == nil {
+			t.Errorf("accepted %q", list)
+		}
 	}
 }

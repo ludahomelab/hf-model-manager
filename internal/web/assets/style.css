@@ -158,6 +158,12 @@ select {max-width:225px;background:white;padding:8px 12px;border-radius:8px;bord
 .card {margin-top:18px;overflow:hidden}
 summary {list-style:none;font-weight:600;font-size:14px;padding:16px 20px}
 summary::-webkit-details-marker {display:none}
+.technical {margin-top:4px}
+.technical summary {width:fit-content;gap:4px;padding:3px 0;font-size:13px;color:var(--accent)}
+.technical summary:hover {background:transparent;text-decoration:underline}
+.technical svg {width:14px;height:14px}
+.technical[open] svg {transform:rotate(90deg)}
+.technical code {display:block;white-space:pre-wrap;color:var(--muted);margin-top:4px}
 .card>summary>svg:last-child {margin-left:auto}
 .file[open]>summary>svg:last-child,.card[open]>summary>svg:last-child,.files[open]>summary svg {transform:rotate(90deg)}
 pre {font:14px/1.65 ui-monospace,monospace;max-height:520px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:0 20px 20px}
@@ -211,6 +217,7 @@ progress::-moz-progress-bar {background:var(--accent)}
   .option .break {flex:1}
   .optionSize {width:100%;display:flex;align-items:center;gap:8px;padding-left:29px}
   .optionSize small {margin:0}
+  .unavailable .optionSize {display:none}
   .stats {grid-template-columns:1fr 1fr 1.7fr}
   .stats>div+div {padding-left:20px}
 }

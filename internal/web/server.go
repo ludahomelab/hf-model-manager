@@ -78,7 +78,11 @@ var (
 	errInput   = errors.New("invalid request")
 )
 
-func New(runtime *download.Runtime) http.Handler {
+func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
+	names, err := parseHosts(allowedHosts)
+	if err != nil {
+		return nil, err
+	}
 	s := &server{runtime: runtime, hub: hub.New(""), csrf: rand.Text()}
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
@@ -110,6 +114,10 @@ func New(runtime *download.Runtime) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
+		if !names.allows(r.Host) {
+			http.Error(w, "This address is not allowed. Open HF Model Manager using localhost, a server IP address or a hostname listed in -allowed-hosts.", http.StatusForbidden)
+			return
+		}
 		if r.Method == http.MethodPost {
 			origin := r.Header.Get("Origin")
 			kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -120,7 +128,7 @@ func New(runtime *download.Runtime) http.Handler {
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		}
 		mux.ServeHTTP(w, r)
-	})
+	}), nil
 }
 
 func read(r *http.Request, v any) error {

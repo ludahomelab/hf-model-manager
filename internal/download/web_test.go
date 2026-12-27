@@ -56,7 +56,11 @@ type browser struct {
 
 func openUI(t *testing.T, r *download.Runtime) *browser {
 	t.Helper()
-	srv := httptest.NewServer(web.New(r))
+	handler, err := web.New(r, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(handler)
 	srv.Client().Timeout = 10 * time.Second
 	t.Cleanup(srv.Close)
 	b := &browser{t: t, server: srv}

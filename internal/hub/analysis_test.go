@@ -70,7 +70,22 @@ func TestIncompleteQuantIsIsolated(t *testing.T) {
 		t.Fatal(a, err)
 	}
 	unavailable(t, a, partial)
+	if c := a.Choices[0]; c.MissingParts != 1 || c.TotalParts != 2 {
+		t.Fatal(c)
+	}
 	exact(t, a, []string{first}, first, second)
+}
+
+func TestInconsistentPartsHaveNoMissingCount(t *testing.T) {
+	first := "q-00001-of-00003.gguf"
+	a, err := analyze(t, nil, first, "q-00002-of-00004.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unavailable(t, a, first)
+	if c := a.Choices[0]; c.MissingParts != 0 || c.TotalParts != 0 {
+		t.Fatal(c)
+	}
 }
 
 func TestDirectoryMetadata(t *testing.T) {

@@ -42,7 +42,17 @@ export function icon(name) {
 }
 
 export const main = document.querySelector('main')
-export const title = text => { document.title = text + ' · HF Model Manager' }
+export function title(text,tab) {
+  document.title = text + ' · HF Model Manager'
+  for (const a of document.querySelectorAll('nav a')) {
+    if (a.pathname==='/'+tab) a.setAttribute('aria-current','page')
+    else a.removeAttribute('aria-current')
+  }
+}
+
+export function technical(detail) {
+  return h('details','technical',h('summary',null,icon('right'),'Technical details'),h('code',null,detail))
+}
 export const url = (path, params) => path + '?' + new URLSearchParams(params)
 export const compact = n => Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:1}).format(n)
 export const count = (n,word) => n.toLocaleString('en')+' '+word+(n===1?'':'s')

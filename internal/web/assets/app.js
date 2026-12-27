@@ -1,4 +1,4 @@
-import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount} from './ui.js'
+import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
 import {model} from './model.js'
 
 const page = location.pathname.slice(1) || 'search'
@@ -6,8 +6,7 @@ const params = new URLSearchParams(location.search)
 const storage = document.querySelector('#storage')
 const nav = document.querySelector('nav')
 for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library']]) {
-  const current = (page==='model' ? (params.has('folder')?'library':'search') : page)===path
-  nav.append(h('a',{href:'/'+path,'aria-current':current?'page':null},icon(path),label))
+  nav.append(h('a',{href:'/'+path},icon(path),label))
 }
 
 function setup(info) {
@@ -55,7 +54,7 @@ function storageError(e) {
 }
 
 function search() {
-  title('Search')
+  title('Search','search')
   const query=params.get('q')||''
   const format=params.get('format')||'all'
   const input=h('input',{name:'q',type:'search',value:query,placeholder:matchMedia('(max-width: 740px)').matches?'Name or owner/model':'Search models or enter owner/model',maxlength:512,'aria-label':'Search models'})
@@ -103,7 +102,7 @@ function search() {
 }
 
 function library(data) {
-  title('Library')
+  title('Library','library')
   const models=data.Models||[]
   const m=data.Mount
   const total=files=>files.reduce((s,f)=>s+f.Size,0)
@@ -136,16 +135,42 @@ const states={
   waiting_space:'Waiting for space',failed:'Failed',publishing:'Publishing',recovery_required:'Publication interrupted',
   canceling:'Canceling',canceled:'Canceled',complete:'Complete'
 }
-const guidance={
-  waiting_storage:'Check the mounts and marker, retry storage, then resume.',
-  waiting_space:'Free space on the models drive and resume.',
-  failed:'Check the connection and file access before resuming.',
-  paused:'Resume when ready, or cancel to discard the partial download.',
-  recovery_required:'Check free space and file access, then resume publication. This job cannot be canceled.',
-  canceling:'Check storage, then retry cancellation.'
+function jobMessage(j) {
+  // State takes priority. Once publication starts, cancel is never available.
+  switch (j.State) {
+    case 'recovery_required':
+      return 'The files could not be installed. Check free space and file permissions, then choose Resume. This step cannot be canceled.'
+    case 'canceling':
+      return 'Some unfinished files could not be removed. Check the models drive and file permissions, then choose Retry cancellation.'
+    case 'waiting_storage':
+      return 'The library is unavailable. Reconnect the original models drive, reload this page and choose Resume.'
+    case 'waiting_space':
+      return 'There is not enough space. Free up space on the models drive, then choose Resume.'
+    case 'waiting_retry': {
+      const cause=j.ProblemCode==='rate_limit'?'Hugging Face is limiting requests.':'The connection to Hugging Face was interrupted.'
+      return cause+' Wait for the automatic retry at '+new Date(j.RetryAt).toLocaleTimeString()+'.'
+    }
+  }
+  switch (j.ProblemCode) {
+    case 'range':
+      return 'The server could not continue from the saved position. Cancel this download and start it again.'
+    case 'verification':
+      return 'The file did not match the selected revision. Cancel this download and try again later.'
+    case 'conflict':
+      return 'A file has changed or is in the way. Check the model folder for changes before choosing Resume.'
+    case 'access':
+      return 'Hugging Face denied access. Check the model’s access terms or choose a public model.'
+    case 'missing':
+      return 'Hugging Face could not find this file. Cancel this download and choose another revision.'
+    case 'retry_expired':
+      return 'Automatic retries have ended. Check your connection, then choose Resume.'
+    default:
+      return 'The download stopped. Check your connection and file permissions, then choose Resume.'
+  }
 }
+
 async function downloads() {
-  title('Downloads')
+  title('Downloads','downloads')
   const list=h('div','jobList')
   const samples=new Map()
   const meters=new Map()
@@ -203,13 +228,13 @@ async function downloads() {
       meter.bar,
       h('div','between',row(meter.percent,meter.amount,meter.speed),controls),
       j.State==='publishing' && h('p',null,'Publishing verified files. This step cannot be canceled.'),
-      j.Problem && h('div','notice',j.Problem,' ',j.State==='waiting_retry'?'Next attempt at '+new Date(j.RetryAt).toLocaleTimeString():guidance[j.State]))
+      j.Problem && h('div','notice',jobMessage(j),technical(j.Problem)))
   }
   function draw(data) {
     const jobs=data.Jobs||[]
     jobs.sort((a,b)=>Number(b.Running)-Number(a.Running)||b.CreatedAt.localeCompare(a.CreatedAt)||a.ID.localeCompare(b.ID))
     // Keep control buttons and keyboard focus intact during progress events.
-    const layout=JSON.stringify(jobs.map(j=>[j.ID,j.State,j.Running,j.Problem,j.RetryAt]))
+    const layout=JSON.stringify(jobs.map(j=>[j.ID,j.State,j.Running,j.Problem,j.ProblemCode,j.RetryAt]))
     if (layout===previousLayout) {
       for(const j of jobs) if (j.Running) updateMeter(j)
       return

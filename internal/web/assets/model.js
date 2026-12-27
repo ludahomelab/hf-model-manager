@@ -1,4 +1,4 @@
-import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,errorBox,fileRow} from './ui.js'
+import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,technical,fileRow} from './ui.js'
 
 function summary(page) {
   const a=page.Analysis, t=a.Transformer, l=a.LoRA
@@ -57,10 +57,18 @@ function modelCard(id) {
   return d
 }
 
+function choiceMessage(c) {
+  const other=c.Quant?'quant':c.Component?'variant':'file'
+  const cause=c.MissingParts ? 'Missing '+c.MissingParts+' of '+c.TotalParts+' parts.' :
+    'Some required files are missing or could not be checked.'
+  return cause+' Choose another '+other+' or try again later.'
+}
+
 export async function model(params) {
   const page=await api(url('model',params))
   const a=page.Analysis, r=a.Revision, adding=page.Installed
-  title(r.Repo)
+  const tab=adding?'library':'search'
+  title(r.Repo,tab)
   const files=new Map((a.Files||[]).map(f=>[f.Path,f]))
   const installed=new Set((adding?.Files||[]).map(f=>f.Path))
   const choices=a.Choices||[]
@@ -74,7 +82,7 @@ export async function model(params) {
   const list=h('div','panel options')
   const reviewButton=button(['Review download',icon('arrow')],async()=>{
     const plan=await api('plan',{ID:page.ID,Choices:[...selected],Files:[...explicit]})
-    review(plan,r,editor)
+    review(plan,r,editor,tab)
   },'button primary full')
   function update() {
     const paths=new Set(explicit)
@@ -107,17 +115,19 @@ export async function model(params) {
     input.onchange=()=>{if(input.checked) selected.add(c.ID); else selected.delete(c.ID);update()}
     const name=c.Component?c.Component+' · '+c.Variant:c.Quant||c.ID
     const estimate=c.EstimateBytes>0
-    const desc=unavailable || c.Hint || (c.Component?count(paths.length,'file')+' including shared files':c.Family+' · '+count(paths.length,'file'))
+    const desc=unavailable ? choiceMessage(c) : c.Hint || (c.Component?count(paths.length,'file')+' including shared files':c.Family+' · '+count(paths.length,'file'))
     const status=unavailable?pill('Unavailable'):present>0?pill(present===paths.length?'Installed':present+' shared','green'):null
-    list.append(h('label','option'+(unavailable?' unavailable':''),
+    if(unavailable) input.setAttribute('aria-label',name)
+    list.append(h(unavailable?'div':'label','option'+(unavailable?' unavailable':''),
       input,
       h('div','break',row(h('strong',null,name),status),h('div','description',desc),
-        (c.Quant||c.Component) && h('div','filename',c.Component?paths.join(', '):c.ID)),
+        unavailable ? technical(unavailable) :
+          (c.Quant||c.Component) && h('div','filename',c.Component?paths.join(', '):c.ID)),
       h('div','optionSize',h('strong',null,unavailable?'—':size(bytes)),
         estimate && h('small',{title:c.EstimateLabel},'≈ '+size(c.EstimateBytes)+' RAM / VRAM'))))
     if(!unavailable) for (const f of c.OptionalExtras||[]) extras.set(f.Path,f)
   }
-  if(adding) groups.append(h('div','message success',icon('check'),h('span',null,'Adding to the installed commit. All '+count(installed.size,'existing file')+' will be kept.')))
+  if(adding) groups.append(h('div','message success',icon('check'),h('span',null,'Adding files to the installed revision. '+count(installed.size,'existing file')+' will be kept.')))
   if(choices.length) {
     groups.append(h('h2',null,hasComponents?'Choose components':choices.some(c=>c.Quant)?'Choose quantizations':'Choose model files'))
     if (hasComponents) groups.append(h('p',null,'Select components and variants. A partial pipeline may need other components to run.'))
@@ -136,18 +146,18 @@ export async function model(params) {
   }
   if(!choices.length) raw.open=true
   groups.append(raw,modelCard(page.ID))
-  editor.append(link([icon('back'),adding?'Library':'Search models'],adding?'/library':'/search','back'),
+  editor.append(link([icon('back'),adding?'Library':'Search models'],'/'+tab,'back'),
     h('div','between modelhead',row(badge(r.Repo.split('/')[0]),h('h1',null,r.Repo)),revisionPicker(page)),
     summary(page),h('div','split',groups,summaryPanel))
   update()
   main.replaceChildren(editor)
 }
 
-function review(plan,r,editor) {
-  title('Review download')
+function review(plan,r,editor,tab) {
+  title('Review download',tab)
   const writes=plan.Items.filter(it=>!it.Reused)
   const kept=plan.Items.filter(it=>it.Reused)
-  const back=button('Edit selection',()=>{main.replaceChildren(editor);title(r.Repo)},'back','back')
+  const back=button('Edit selection',()=>{main.replaceChildren(editor);title(r.Repo,tab)},'back','back')
   const start=button('Start download',async()=>{
     await api('download',{ID:plan.ID})
     location.assign('/downloads')
