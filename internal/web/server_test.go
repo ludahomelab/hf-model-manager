@@ -1,7 +1,6 @@
 package web
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -64,6 +63,35 @@ func TestReviewExpiryAndBounds(t *testing.T) {
 	}
 }
 
+func TestBridgeHost(t *testing.T) {
+	app, err := New(download.NewRuntime(t.TempDir(), t.TempDir(), download.Options{}), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Docker forwards the published port but preserves the Unraid LAN Host.
+	// The browser also supplies a matching Origin for a rebound hostname.
+	for _, tc := range []struct {
+		host string
+		want int
+	}{
+		{"192.168.50.20:18473", http.StatusOK},
+		{"192.0.2.1", http.StatusOK},
+		{"[2001:db8::1]:18473", http.StatusOK},
+		{"[fd00::20]", http.StatusOK},
+		{"attacker.example:18473", http.StatusForbidden},
+		{"192.168.50.20.attacker.example:18473", http.StatusForbidden},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Host = tc.host
+		r.Header.Set("Origin", "http://"+tc.host)
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("Host %q returned %d, want %d", tc.host, w.Code, tc.want)
+		}
+	}
+}
+
 func TestHostGuard(t *testing.T) {
 	app, err := New(download.NewRuntime(t.TempDir(), t.TempDir(), download.Options{}), "tower.local, My-NAS")
 	if err != nil {
@@ -89,17 +117,6 @@ func TestHostGuard(t *testing.T) {
 		}
 		csrf = match[1]
 	}
-	// Exercise IPv6 too on systems with an assigned IPv6 address.
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, addr := range addrs {
-		ip := addr.(*net.IPNet).IP.String()
-		if w := request("GET", "/", net.JoinHostPort(ip, "18473")); w.Code != 200 {
-			t.Fatalf("rejected interface address %s", ip)
-		}
-	}
 	// The POST has a valid token and an Origin matching the hostile Host.
 	// The same plain denial must also cover the shell, static files and SSE.
 	for _, route := range []string{"GET /", "GET /app.js", "GET /ui/state", "GET /ui/events", "POST /ui/confirm", "GET /unknown", "OPTIONS *"} {
@@ -110,7 +127,11 @@ func TestHostGuard(t *testing.T) {
 			t.Fatal(route, w.Code, w.Body.String())
 		}
 	}
-	for _, host := range []string{"", "192.0.2.1", "[2001:db8::1]:18473", "localhost.attacker.example", "sub.tower.local", "tower.local:bad", "localhost:65536", "[localhost]", "localhost@attacker.example"} {
+	for _, host := range []string{
+		"", "localhost.attacker.example", "sub.tower.local", "tower.local:bad", "localhost:65536", "[localhost]", "localhost@attacker.example",
+		"192.168.1.256", "192.168.01.1", "[192.168.1.1]:18473", "192.168.1.1:0", "192.168.1.1:bad",
+		"2001:db8::1", "[2001:db8::1", "[2001:db8::1]:65536", "[fe80::1%eth0]", "[fe80::1%25eth0]:18473",
+	} {
 		if w := request("GET", "/", host); w.Code != http.StatusForbidden {
 			t.Errorf("accepted %q", host)
 		}

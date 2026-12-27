@@ -55,19 +55,7 @@ func (names hostNames) allows(authority string) bool {
 	if err != nil {
 		return !bracketed && names[strings.ToLower(strings.TrimSuffix(host, "."))]
 	}
-	if ip.Is6() != bracketed || ip.Zone() != "" {
-		return false
-	}
-	// Check assigned addresses on demand so interface changes take effect
-	// without a restart or a background polling loop. Fail closed on error.
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, addr := range addrs {
-		if network, ok := addr.(*net.IPNet); ok && network.IP.Equal(ip.AsSlice()) {
-			return true
-		}
-	}
-	return false
+	// IP literals bypass DNS. In bridge mode the browser sends the Unraid
+	// server's address, which need not appear on a container interface.
+	return ip.Is6() == bracketed && ip.Zone() == ""
 }
