@@ -322,12 +322,25 @@ func (c *Catalog) Installed(folder string) (*Manifest, error) {
 // RestorePlan reconstructs the exact pinned selections from SQLite alone.
 // No Hub ref resolution, analysis, filesystem walk or pending job is involved.
 func (c *Catalog) RestorePlan() ([]hub.Selection, error) {
+	models, err := c.Models()
+	if err != nil {
+		return nil, err
+	}
+	var plans []hub.Selection
+	for _, m := range models {
+		plans = append(plans, m.selection())
+	}
+	return plans, nil
+}
+
+// Models returns the installed manifests, including exact local mappings.
+func (c *Catalog) Models() ([]Manifest, error) {
 	rows, err := c.db.Query("SELECT folder,manifest FROM models ORDER BY folder")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var plans []hub.Selection
+	var models []Manifest
 	for rows.Next() {
 		var folder string
 		var raw []byte
@@ -338,7 +351,7 @@ func (c *Catalog) RestorePlan() ([]hub.Selection, error) {
 		if err != nil {
 			return nil, err
 		}
-		plans = append(plans, m.selection())
+		models = append(models, *m)
 	}
-	return plans, rows.Err()
+	return models, rows.Err()
 }

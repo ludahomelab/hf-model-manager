@@ -1,0 +1,467 @@
+// Package web serves the embedded browser UI. Its same-origin JSON handlers
+// are private to the UI, independent of the future authenticated REST API.
+package web
+
+import (
+	"crypto/rand"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html/template"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ludahomelab/hf-model-manager/internal/download"
+	"github.com/ludahomelab/hf-model-manager/internal/hub"
+	"golang.org/x/sys/unix"
+)
+
+//go:embed assets/*
+var assets embed.FS
+
+var shell = template.Must(template.ParseFS(assets, "assets/index.html"))
+
+type server struct {
+	runtime  *download.Runtime
+	hub      *hub.Client
+	csrf     string
+	analyses cache[hub.Analysis]
+	plans    cache[review]
+}
+
+// Keep immutable, short-lived approvals in memory. Dry runs never write
+// to either pool. Evict on insert instead of running a cleanup timer.
+type ticket[T any] struct {
+	id    string
+	until time.Time
+	value T
+}
+type cache[T any] struct {
+	mu      sync.Mutex
+	entries []ticket[T]
+}
+
+func (c *cache[T]) put(v T) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for len(c.entries) >= 12 || len(c.entries) > 0 && time.Now().After(c.entries[0].until) {
+		c.entries[0] = ticket[T]{}
+		c.entries = c.entries[1:]
+	}
+	id := rand.Text()
+	c.entries = append(c.entries, ticket[T]{id, time.Now().Add(30 * time.Minute), v})
+	return id
+}
+func (c *cache[T]) get(id string, consume bool) (T, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, t := range c.entries {
+		if t.id == id && time.Now().Before(t.until) {
+			if consume {
+				c.entries[i] = ticket[T]{}
+			}
+			return t.value, nil
+		}
+	}
+	var zero T
+	return zero, errExpired
+}
+
+var (
+	errExpired = errors.New("review expired")
+	errInput   = errors.New("invalid request")
+)
+
+func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
+	names, err := parseHosts(allowedHosts)
+	if err != nil {
+		return nil, err
+	}
+	s := &server{runtime: runtime, hub: hub.New(""), csrf: rand.Text()}
+	mux := http.NewServeMux()
+	static, _ := fs.Sub(assets, "assets")
+	files := http.FileServerFS(static)
+	for _, name := range []string{"app.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+		mux.Handle("GET /"+name, files)
+	}
+	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library"} {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_ = shell.Execute(w, s.csrf)
+		})
+	}
+	mux.HandleFunc("GET /ui/state", respond(s.state))
+	mux.HandleFunc("POST /ui/connect", respond(s.connect))
+	mux.HandleFunc("POST /ui/confirm", respond(s.confirm))
+	mux.HandleFunc("GET /ui/search", respond(s.search))
+	mux.HandleFunc("GET /ui/model", respond(s.model))
+	mux.HandleFunc("GET /ui/card", respond(s.card))
+	mux.HandleFunc("POST /ui/plan", respond(s.plan))
+	mux.HandleFunc("POST /ui/download", respond(s.enqueue))
+	mux.HandleFunc("GET /ui/library", respond(s.library))
+	mux.HandleFunc("GET /ui/jobs", respond(s.jobs))
+	mux.HandleFunc("POST /ui/control", respond(s.control))
+	mux.HandleFunc("GET /ui/events", s.events)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; object-src 'none'")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "no-store")
+		if !names.allows(r.Host) {
+			http.Error(w, "This address is not allowed. Open HF Model Manager using localhost, a server IP address or a hostname listed in -allowed-hosts.", http.StatusForbidden)
+			return
+		}
+		if r.Method == http.MethodPost {
+			origin := r.Header.Get("Origin")
+			kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if (origin != "http://"+r.Host && origin != "https://"+r.Host) || r.Header.Get("X-HFMM-CSRF") != s.csrf || kind != "application/json" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				problem(w, 403, "This request did not come from this page. Reload the page and try again.")
+				return
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+		}
+		mux.ServeHTTP(w, r)
+	}), nil
+}
+
+func read(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		return errInput
+	}
+	return nil
+}
+
+func respond(f func(*http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		v, err := f(r)
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+}
+
+func problem(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func failure(w http.ResponseWriter, err error) {
+	var upstream *hub.HTTPError
+	switch {
+	case errors.Is(err, download.ErrStorage):
+		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
+	case errors.Is(err, download.ErrConflict):
+		problem(w, 409, "This plan conflicts with existing files or a download. To extend an installed model, open Library and choose Add files. Otherwise check Downloads and review again.")
+	case errors.Is(err, download.ErrPublishing):
+		problem(w, 409, "Publication has started. Wait for it to finish before changing this model.")
+	case errors.Is(err, download.ErrState), errors.Is(err, errExpired):
+		problem(w, 409, "This page is out of date. Refresh it and review your selection again.")
+	case errors.Is(err, unix.ENOSPC), errors.Is(err, unix.EDQUOT):
+		problem(w, 507, "There is not enough free space. Free up storage or choose fewer files and review again.")
+	case errors.Is(err, errInput):
+		problem(w, 400, "Check the model name, revision and file choices. Select at least one available file.")
+	case errors.As(err, &upstream):
+		switch upstream.Status {
+		case 401, 403:
+			problem(w, upstream.Status, "This model requires access. Check the terms on Hugging Face or choose a public model. Token entry is not available yet.")
+		case 404:
+			problem(w, 404, "The model, revision or card was not found. Check its name or try another revision.")
+		case 429:
+			problem(w, 429, "Hugging Face is limiting requests. Wait a few minutes before trying again.")
+		default:
+			problem(w, 502, "Hugging Face is unavailable. Check your connection and try again.")
+		}
+	default:
+		problem(w, 500, "The request could not finish. Check your connection and storage permissions, then try again.")
+	}
+}
+
+func (s *server) state(*http.Request) (any, error) {
+	info, _, _, err := s.runtime.Session()
+	if err != nil {
+		return nil, download.ErrStorage
+	}
+	return info, nil
+}
+func (s *server) connect(r *http.Request) (any, error) {
+	if err := s.runtime.Connect(); err != nil {
+		return nil, download.ErrStorage
+	}
+	return s.state(r)
+}
+func (s *server) confirm(r *http.Request) (any, error) {
+	var in struct {
+		Action, Confirmation string
+		Verify               bool
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	return s.runtime.Confirm(in.Action, in.Confirmation, in.Verify)
+}
+func (s *server) active() (*download.Queue, *download.Catalog, error) {
+	_, q, c, err := s.runtime.Session()
+	if err != nil || q == nil {
+		return nil, nil, download.ErrStorage
+	}
+	return q, c, nil
+}
+func (s *server) library(*http.Request) (any, error) {
+	info, q, c, err := s.runtime.Session()
+	if err != nil || q == nil {
+		return nil, download.ErrStorage
+	}
+	models, err := c.Models()
+	return struct {
+		Models []download.Manifest
+		Mount  download.Mount
+	}{models, info.Mount}, err
+}
+
+func (s *server) search(r *http.Request) (any, error) {
+	q := r.URL.Query()
+	format := q.Get("format")
+	switch format {
+	case "", "all", "gguf", "mlx", "safetensors":
+	default:
+		return nil, errInput
+	}
+	name := strings.TrimSpace(q.Get("q"))
+	if len(name) > 512 || len(q.Get("cursor")) > 8192 {
+		return nil, errInput
+	}
+	return s.hub.Search(r.Context(), name, format, q.Get("cursor"))
+}
+
+type modelPage struct {
+	ID         string
+	Analysis   hub.Analysis
+	Refs       hub.Refs
+	Installed  *download.Manifest
+	Parameters int64
+	Targets    []string
+}
+
+func (s *server) model(r *http.Request) (any, error) {
+	_, c, err := s.active()
+	if err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	var page modelPage
+	var rev hub.Revision
+	if folder := q.Get("folder"); folder != "" {
+		page.Installed, err = c.Installed(folder)
+		if err != nil {
+			return nil, err
+		}
+		if page.Installed == nil {
+			return nil, errExpired
+		}
+		// Keep both the original ref (folder identity) and installed SHA.
+		// In particular, never resolve the current branch head for an add.
+		rev = page.Installed.Revision
+	} else {
+		ref := q.Get("ref")
+		if ref == "" {
+			ref = "main"
+		}
+		if len(ref) > 512 || len(q.Get("repo")) > 512 {
+			return nil, errInput
+		}
+		page.Refs, err = s.hub.Refs(r.Context(), q.Get("repo"))
+		if err != nil {
+			return nil, err
+		}
+		rev, err = s.hub.Resolve(r.Context(), page.Refs.Repo, ref)
+		if err != nil {
+			return nil, err
+		}
+	}
+	a, err := s.hub.Analyze(r.Context(), rev)
+	if err != nil {
+		return nil, err
+	}
+	if a.Transformer != nil {
+		page.Parameters = a.Transformer.Parameters
+	}
+	if a.LoRA != nil {
+		page.Targets = a.LoRA.Targets
+	}
+	page.ID = s.analyses.put(a)
+	page.Analysis = a
+	return page, nil
+}
+
+func (s *server) card(r *http.Request) (any, error) {
+	a, err := s.analyses.get(r.URL.Query().Get("id"), false)
+	if err != nil {
+		return nil, err
+	}
+	return s.hub.Card(r.Context(), a.Revision)
+}
+
+type review struct {
+	queue     *download.Queue
+	selection hub.Selection
+	items     []download.Item
+}
+
+func (s *server) plan(r *http.Request) (any, error) {
+	var in struct {
+		ID             string
+		Choices, Files []string
+	}
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	a, err := s.analyses.get(in.ID, false)
+	if err != nil {
+		return nil, err
+	}
+	if len(in.Choices) > len(a.Choices) || len(in.Files) > len(a.Files) {
+		return nil, errInput
+	}
+	selection, err := a.Select(in.Choices, in.Files)
+	if err != nil {
+		return nil, errInput
+	}
+	q, _, err := s.active()
+	if err != nil {
+		return nil, err
+	}
+	space, err := q.Preflight(selection)
+	if err != nil && !errors.Is(err, unix.ENOSPC) {
+		return nil, err
+	}
+	id := ""
+	if err == nil {
+		id = s.plans.put(review{q, selection, space.Items})
+	}
+	return struct {
+		ID   string
+		Fits bool
+		download.Space
+	}{id, err == nil, space}, nil
+}
+
+func (s *server) enqueue(r *http.Request) (any, error) {
+	var in struct{ ID string }
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	v, err := s.plans.get(in.ID, true)
+	if err != nil {
+		return nil, err
+	}
+	q, _, err := s.active()
+	if err != nil {
+		return nil, err
+	}
+	if v.queue != q {
+		return nil, errExpired
+	}
+	id, err := q.EnqueueReviewed(v.selection, v.items)
+	return map[string]string{"ID": id}, err
+}
+
+type snapshot struct {
+	Jobs   []download.Progress
+	Active bool
+}
+
+func observe(q *download.Queue) (snapshot, <-chan struct{}) {
+	jobs, next := q.Observe()
+	v := snapshot{Jobs: jobs}
+	for _, j := range jobs {
+		if j.Running {
+			v.Active = true
+			break
+		}
+	}
+	return v, next
+}
+func (s *server) jobs(*http.Request) (any, error) {
+	q, _, err := s.active()
+	if err != nil {
+		return nil, err
+	}
+	v, _ := observe(q)
+	return v, nil
+}
+func (s *server) control(r *http.Request) (any, error) {
+	var in struct{ Action, ID string }
+	if err := read(r, &in); err != nil {
+		return nil, err
+	}
+	q, _, err := s.active()
+	if err != nil {
+		return nil, err
+	}
+	switch in.Action {
+	case "pause":
+		err = q.Pause(in.ID)
+	case "resume":
+		err = q.Resume(in.ID)
+	case "cancel":
+		err = q.Cancel(in.ID)
+	default:
+		return nil, errInput
+	}
+	if err != nil {
+		return nil, err
+	}
+	v, _ := observe(q)
+	return v, nil
+}
+
+func (s *server) events(w http.ResponseWriter, r *http.Request) {
+	q, _, err := s.active()
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	rc := http.NewResponseController(w)
+	for {
+		v, next := observe(q)
+		b, err := json.Marshal(v)
+		if err != nil {
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil || rc.Flush() != nil {
+			return
+		}
+		_ = rc.SetWriteDeadline(time.Time{})
+		if !v.Active {
+			return
+		}
+		// Coalesce notifications to at most four snapshots a second.
+		// There is no periodic wake-up while a transfer is stalled.
+		select {
+		case <-r.Context().Done():
+			return
+		case <-next:
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}

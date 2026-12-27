@@ -24,9 +24,9 @@ var ErrStorage = errors.New("library mount or marker unavailable or changed")
 // Mount identifies a specific mount in this process's mount namespace.
 // Capacity and Available are live byte counts, independent of mount identity.
 type Mount struct {
-	ID                               uint64
-	Device, Source, Filesystem, Root string
-	Inode, Capacity, Available       uint64
+	ID                                     uint64
+	Device, Source, Filesystem, Root, Path string
+	Inode, Capacity, Available             uint64
 }
 
 func (m Mount) same(other Mount) bool {
@@ -96,7 +96,7 @@ func inspect(dir *os.File) (Mount, error) {
 		}
 		for i := 6; i+3 < len(fields); i++ {
 			if fields[i] == "-" {
-				m.Root, m.Filesystem, m.Source = fields[3], fields[i+1], fields[i+2]
+				m.Path, m.Root, m.Filesystem, m.Source = mountpoint, fields[3], fields[i+1], fields[i+2]
 				return m, nil
 			}
 		}

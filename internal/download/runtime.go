@@ -1,0 +1,209 @@
+package download
+
+import (
+	"database/sql"
+	"errors"
+	"io"
+	"os"
+	"sync"
+
+	"golang.org/x/sys/unix"
+)
+
+// Runtime owns one appdata catalog and a replaceable, guarded library
+// session. A missing mount never causes creation of a fallback directory.
+type Runtime struct {
+	mu           sync.Mutex
+	data, models string
+	options      Options
+	probe        inspector
+	catalog      *Catalog
+	lib          *Library
+	queue        *Queue
+	preview      Setup
+}
+
+type Setup struct {
+	Mount                           Mount
+	LibraryID, Action, Confirmation string
+	stamp                           markerStamp
+}
+
+func NewRuntime(data, models string, options Options) *Runtime {
+	return &Runtime{data: data, models: models, options: options, probe: inspect}
+}
+
+// Connect runs on startup and explicit storage retries. Only a persisted
+// pairing permits automatic opening. An unpaired marker needs adoption.
+func (r *Runtime) Connect() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.lib != nil {
+		if r.lib.check() == nil {
+			return nil
+		}
+		r.disconnect()
+	}
+	r.preview = Setup{}
+	if r.catalog == nil {
+		c, err := openCatalog(r.data, r.probe)
+		if err != nil {
+			return err
+		}
+		r.catalog = c
+	}
+	p, err := r.catalog.Pairing()
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	l, err := openLibrary(r.models, p.Library, r.probe)
+	if err != nil {
+		return err
+	}
+	return r.start(l)
+}
+
+func (r *Runtime) start(l *Library) error {
+	q, err := NewQueue(l, r.catalog, r.options)
+	if err != nil {
+		l.Close()
+		return err
+	}
+	r.queue, r.lib = q, l
+	return nil
+}
+
+func (r *Runtime) disconnect() {
+	if r.queue != nil {
+		r.queue.Close()
+		r.lib.Close()
+		r.queue, r.lib = nil, nil
+	}
+}
+
+func (r *Runtime) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.disconnect()
+	if r.catalog != nil {
+		err := r.catalog.Close()
+		r.catalog = nil
+		return err
+	}
+	return nil
+}
+
+// Session returns either an active queue and live capacity, or a preview.
+// The confirmation ID refers to server-held mount and marker identities.
+func (r *Runtime) Session() (Setup, *Queue, *Catalog, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.catalog == nil {
+		return Setup{}, nil, nil, ErrStorage
+	}
+	if r.lib != nil {
+		if err := r.lib.check(); err != nil {
+			return Setup{}, nil, nil, err
+		}
+		m, err := describe(r.lib.dir)
+		if err != nil {
+			return Setup{}, nil, nil, err
+		}
+		live := r.lib.mount
+		live.Available, live.Capacity = m.Available, m.Capacity
+		return Setup{Mount: live, LibraryID: r.lib.id}, r.queue, r.catalog, nil
+	}
+	if _, err := r.catalog.Pairing(); !errors.Is(err, sql.ErrNoRows) {
+		return Setup{}, nil, nil, ErrStorage
+	}
+	s, err := r.inspectSetup()
+	if err != nil {
+		r.preview = Setup{}
+		return Setup{}, nil, nil, err
+	}
+	if s.matches(r.preview) {
+		s.Confirmation = r.preview.Confirmation
+	} else {
+		s.Confirmation = randomID()
+	}
+	r.preview = s
+	return s, nil, nil, nil
+}
+
+func (s Setup) matches(other Setup) bool {
+	return s.Action == other.Action && s.LibraryID == other.LibraryID && s.stamp == other.stamp && s.Mount.same(other.Mount)
+}
+
+func (r *Runtime) inspectSetup() (Setup, error) {
+	dir, err := openDir(r.models)
+	if err != nil {
+		return Setup{}, err
+	}
+	defer dir.Close()
+	m, err := r.probe(dir)
+	if err != nil || r.catalog.separate(m) != nil {
+		return Setup{}, ErrStorage
+	}
+	s := Setup{Mount: m, Action: "initialize"}
+	f, err := openRegular(dir, marker, unix.O_RDONLY)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil {
+		return Setup{}, ErrStorage
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 34))
+	if err != nil || len(raw) != 33 || raw[32] != '\n' || !validID(string(raw[:32])) {
+		return Setup{}, ErrStorage
+	}
+	s.Action, s.LibraryID = "adopt", string(raw[:32])
+	s.stamp, err = validateRoot(r.models, m, r.probe, s.LibraryID)
+	return s, err
+}
+
+func (r *Runtime) Confirm(action, confirmation string, verify bool) (RebuildReport, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var report RebuildReport
+	old := r.preview
+	if r.queue != nil || confirmation == "" || old.Confirmation != confirmation || old.Action != action {
+		return report, ErrState
+	}
+	r.preview = Setup{}
+	s, err := r.inspectSetup()
+	if err != nil || !s.matches(old) {
+		return report, ErrStorage
+	}
+	id := s.LibraryID
+	if action == "initialize" {
+		id, err = r.catalog.initialize(r.models, old.Mount, r.probe)
+		if err != nil {
+			return report, err
+		}
+	}
+	l, err := openLibrary(r.models, id, r.probe)
+	if err != nil {
+		return report, err
+	}
+	if !l.mount.same(old.Mount) || action == "adopt" && l.stamp != old.stamp {
+		l.Close()
+		return report, ErrStorage
+	}
+	if action == "adopt" {
+		// Imported milestone 3 checkpoints already have a trusted library
+		// ID and are reconciled by the queue, never by a manifest scan.
+		jobs, err := r.catalog.Load()
+		if err == nil && len(jobs) == 0 {
+			report, err = r.catalog.Rebuild(l, verify)
+		}
+		if err != nil {
+			l.Close()
+			return report, err
+		}
+	}
+	return report, r.start(l)
+}

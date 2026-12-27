@@ -191,6 +191,7 @@ func (q *Queue) receive(ctx context.Context, e *entry, i int, it *Item, f, dir *
 			it.Offset += int64(n)
 			q.mu.Lock()
 			e.progress[i] = it.Offset
+			q.notify()
 			q.mu.Unlock()
 		}
 		if ctx.Err() != nil && readErr == nil {

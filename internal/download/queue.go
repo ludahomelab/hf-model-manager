@@ -59,6 +59,7 @@ type Queue struct {
 	store       Store
 	margin      uint64
 	closed      bool
+	changed     chan struct{}
 	slots       chan struct{}
 	source      source
 	interval    int64
@@ -149,7 +150,7 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 		case Queued, Transferring, WaitingRetry:
 			if _, err := q.space(e); err != nil {
 				e.State = blocked(err)
-				e.Problem = err.Error()
+				e.setProblem(err)
 				if err = q.store.Save(e.Job); err != nil {
 					return nil, err
 				}
@@ -383,6 +384,7 @@ func (q *Queue) interrupt(id string, cause error) error {
 func (q *Queue) Close() {
 	q.mu.Lock()
 	q.closed = true
+	q.notify()
 	var wait []chan struct{}
 	for _, e := range q.jobs {
 		if e.stop != nil {
@@ -400,16 +402,45 @@ func (q *Queue) Close() {
 	q.release()
 }
 
+// Preserve the cause alongside the diagnostic across restarts. The UI uses
+// the job state for recovery, storage and older snapshots without a code.
+func (j *Job) setProblem(err error) {
+	j.Problem, j.ProblemCode = "", ""
+	if err == nil {
+		return
+	}
+	j.Problem = err.Error()
+	var upstream *hub.HTTPError
+	switch {
+	case errors.Is(err, ErrConflict):
+		j.ProblemCode = "conflict"
+	case errors.Is(err, ErrDigest), errors.Is(err, ErrMetadata):
+		j.ProblemCode = "verification"
+	case errors.Is(err, ErrRange):
+		j.ProblemCode = "range"
+	case errors.Is(err, errRetryExpired):
+		j.ProblemCode = "retry_expired"
+	case errors.As(err, &upstream):
+		switch {
+		case upstream.Gated || upstream.Status == 401 || upstream.Status == 403:
+			j.ProblemCode = "access"
+		case upstream.Status == 404:
+			j.ProblemCode = "missing"
+		case upstream.Status == 429:
+			j.ProblemCode = "rate_limit"
+		}
+	}
+}
+
 func (q *Queue) transition(e *entry, state State, problem error) error {
 	j := e.Job
-	j.State, j.Problem = state, ""
-	if problem != nil {
-		j.Problem = problem.Error()
-	}
+	j.State = state
+	j.setProblem(problem)
 	if err := q.store.Save(j); err != nil {
 		return err
 	}
-	e.State, e.Problem = j.State, j.Problem
+	e.State, e.Problem, e.ProblemCode = j.State, j.Problem, j.ProblemCode
+	q.notify()
 	return nil
 }
 
@@ -420,6 +451,7 @@ func (q *Queue) start(e *entry) {
 	for i, it := range e.Items {
 		e.progress[i] = it.Offset
 	}
+	q.notify()
 	go q.run(ctx, e)
 }
 
@@ -440,6 +472,7 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	defer close(e.done)
+	defer q.notify()
 	e.stop(nil)
 	e.stop = nil
 	e.progress = nil
@@ -478,7 +511,8 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 		} else {
 			state = Canceling
 		}
-		e.State, e.Problem = state, saveErr.Error()
+		e.State = state
+		e.setProblem(saveErr)
 	}
 }
 
@@ -634,4 +668,54 @@ func (q *Queue) remove(id string, i int, it Item) error {
 		return err
 	}
 	return dir.Sync()
+}
+
+// Progress contains only display fields. No file lists or ownership data
+// are copied on the hot path of a streaming transfer.
+type Progress struct {
+	ID, Repo, Ref, Commit, Problem string
+	ProblemCode                    string `json:",omitempty"`
+	State                          State
+	CreatedAt, RetryAt             time.Time
+	Received, Bytes                int64
+	Files                          int
+	Running                        bool
+}
+
+// Observe atomically takes a snapshot and subscribes to its invalidation.
+// A slow observer coalesces updates without blocking any worker.
+func (q *Queue) Observe() ([]Progress, <-chan struct{}) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]Progress, 0, len(q.jobs))
+	for _, e := range q.jobs {
+		p := Progress{ID: e.ID, Repo: e.Revision.Repo, Ref: e.Revision.Ref, Commit: e.Revision.SHA,
+			State: e.State, Problem: e.Problem, ProblemCode: e.ProblemCode,
+			CreatedAt: e.CreatedAt, RetryAt: e.RetryAt, Running: e.stop != nil && !q.closed}
+		for i, it := range e.Items {
+			if it.Reused {
+				continue
+			}
+			p.Bytes += it.File.Size
+			p.Files++
+			if e.progress != nil {
+				p.Received += e.progress[i]
+			} else {
+				p.Received += it.Offset
+			}
+		}
+		out = append(out, p)
+	}
+	if q.changed == nil {
+		q.changed = make(chan struct{})
+	}
+	return out, q.changed
+}
+
+// Called under q.mu. No allocation on updates without a subscriber.
+func (q *Queue) notify() {
+	if q.changed != nil {
+		close(q.changed)
+		q.changed = nil
+	}
 }

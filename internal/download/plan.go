@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"time"
 
 	"github.com/ludahomelab/hf-model-manager/internal/hub"
 )
@@ -94,25 +95,25 @@ func (q *Queue) prepare(s hub.Selection) (Job, error) {
 			return Job{}, fmt.Errorf("%s: %w", it.Destination, err)
 		}
 	}
-	j := Job{ID: randomID(), Library: q.lib.id, State: Queued, Revision: merged.Revision,
+	j := Job{CreatedAt: time.Now(), ID: randomID(), Library: q.lib.id, State: Queued, Revision: merged.Revision,
 		ChoiceIDs: merged.ChoiceIDs, Explicit: merged.Explicit, Items: items}
 	_, err = j.manifest().encode()
 	return j, err
 }
 
 func (q *Queue) Preflight(s hub.Selection) (Space, error) {
-	_, space, err := q.submit(s, false)
+	_, space, err := q.submit(s, false, nil)
 	return space, err
 }
 
 func (q *Queue) Enqueue(s hub.Selection) (string, error) {
-	id, _, err := q.submit(s, true)
+	id, _, err := q.submit(s, true, nil)
 	return id, err
 }
 
 // Claim just this folder while checking existing hashes. Other transfers,
 // checkpoints, cancellation and progress reads must not wait for disk scans.
-func (q *Queue) submit(s hub.Selection, start bool) (string, Space, error) {
+func (q *Queue) submit(s hub.Selection, start bool, approved []Item) (string, Space, error) {
 	key := folded(modelDir(s.Revision))
 	q.mu.Lock()
 	if q.closed {
@@ -142,6 +143,9 @@ func (q *Queue) submit(s hub.Selection, start bool) (string, Space, error) {
 	if q.closed {
 		return "", Space{}, errShutdown
 	}
+	if approved != nil && !slices.Equal(approved, j.Items) {
+		return "", Space{}, ErrConflict
+	}
 	e.Job = j
 	space, err := q.space(e)
 	if !start || err != nil {
@@ -154,4 +158,14 @@ func (q *Queue) submit(s hub.Selection, start bool) (string, Space, error) {
 	q.jobs[j.ID] = e
 	q.start(e)
 	return j.ID, space, nil
+}
+
+// EnqueueReviewed repeats planning under the folder claim and rejects a
+// changed transfer or reuse set before writing the first job checkpoint.
+func (q *Queue) EnqueueReviewed(s hub.Selection, approved []Item) (string, error) {
+	if len(approved) == 0 {
+		return "", ErrState
+	}
+	id, _, err := q.submit(s, true, approved)
+	return id, err
 }

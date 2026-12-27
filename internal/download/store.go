@@ -42,13 +42,15 @@ type Item struct {
 }
 
 type Job struct {
+	CreatedAt           time.Time
 	ID, Library         string
 	Revision            hub.Revision
 	ChoiceIDs, Explicit []string
 	Items               []Item
 	State               State
 	Problem             string
-	Attempts            int // Consecutive retries since the last durable progress.
+	ProblemCode         string `json:",omitempty"`
+	Attempts            int    // Consecutive retries since the last durable progress.
 	RetryAt             time.Time
 	RetryUntil          time.Time // Last allowed retry time, retained across process restarts.
 	RateLimitUntil      time.Time // Only a 429 should delay unrelated jobs.

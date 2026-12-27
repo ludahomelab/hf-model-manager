@@ -179,7 +179,7 @@ func TestRestartDuringDownload(t *testing.T) {
 			})
 			if corrupt {
 				j := wait(t, q, id, Failed)
-				if j.Problem != ErrDigest.Error() {
+				if j.Problem != ErrDigest.Error() || j.ProblemCode != "verification" {
 					t.Fatal(j)
 				}
 				missing(t, final(l))
@@ -278,7 +278,7 @@ func TestResumeResponses(t *testing.T) {
 			}
 			j := wait(t, q, id, tc.want)
 			if tc.want == Paused {
-				if !strings.Contains(j.Problem, ErrRange.Error()) {
+				if !strings.Contains(j.Problem, ErrRange.Error()) || j.ProblemCode != "range" {
 					t.Fatal(j)
 				}
 				content(t, part(l, id), data[:6])
@@ -455,4 +455,28 @@ func TestPauseFlushesUnsyncedBatch(t *testing.T) {
 	}
 	wait(t, q, id, Complete)
 	content(t, final(l), payload)
+}
+
+func TestProblemSurvivesRestartAndClearsOnResume(t *testing.T) {
+	l := testLibrary(t)
+	store := newStore(t, t.TempDir())
+	q := queue(t, l, store, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	id := enqueue(t, q)
+	failed := wait(t, q, id, Failed)
+	q.Close()
+
+	q = queue(t, reopen(t, l.dir.Name(), l.id), store, full)
+	jobs, _ := q.Observe()
+	if len(jobs) != 1 || jobs[0].ProblemCode != "access" || jobs[0].Problem != failed.Problem || !strings.Contains(jobs[0].Problem, "403") {
+		t.Fatal(jobs)
+	}
+	if err := q.Resume(id); err != nil {
+		t.Fatal(err)
+	}
+	done := wait(t, q, id, Complete)
+	if done.ProblemCode != "" || done.Problem != "" {
+		t.Fatal("stale problem after resume", done)
+	}
 }

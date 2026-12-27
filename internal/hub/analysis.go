@@ -35,7 +35,9 @@ type Adapter struct {
 // Paths includes required metadata. Estimates apply only to weight bytes.
 type Choice struct {
 	OptionalExtras                              []File // Excluded from Paths unless explicitly picked via Select.
-	UnavailableReason                           string // Empty when selectable.
+	UnavailableReason                           string // Technical detail. Empty when selectable.
+	MissingParts                                int    `json:",omitempty"`
+	TotalParts                                  int    `json:",omitempty"`
 	ID, Family, Component, Variant, Quant, Hint string
 	Paths                                       []string
 	EstimateBytes                               int64
