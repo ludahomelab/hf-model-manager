@@ -1,0 +1,115 @@
+package download
+
+import (
+	"slices"
+	"time"
+
+	"github.com/ludahomelab/hf-model-manager/internal/hub"
+)
+
+type Dashboard struct {
+	StagedCount, Available int
+	StagedBytes            int64
+	Attention              []string
+	ReminderAt             time.Time
+}
+
+func (q *Queue) Dashboard(days int) (Dashboard, error) {
+	var d Dashboard
+	// Avoid parsing a potentially large tree diff for every page load.
+	rows, err := q.catalog.db.Query("SELECT folder_key FROM candidates WHERE ready=1")
+	if err != nil {
+		return d, err
+	}
+	defer rows.Close()
+	available := map[string]bool{}
+	for rows.Next() {
+		var key string
+		if err = rows.Scan(&key); err != nil {
+			return d, err
+		}
+		available[key] = true
+	}
+	if err = rows.Err(); err != nil {
+		return d, err
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, e := range q.jobs {
+		if e.State == Complete || e.State == Canceled {
+			continue
+		}
+		delete(available, folded(modelDir(e.Revision)))
+		if e.Base == nil {
+			continue
+		}
+		if e.State == Swapping || e.State == Cleaning {
+			d.Attention = append(d.Attention, e.Base.Folder)
+		}
+		if e.State != Staged && e.State != Swapping {
+			continue
+		}
+		d.StagedCount++
+		for _, it := range e.Items {
+			if !it.Reused {
+				d.StagedBytes += it.File.Size
+			}
+		}
+		due := e.StagedAt.AddDate(0, 0, days)
+		if d.ReminderAt.IsZero() || due.Before(d.ReminderAt) {
+			d.ReminderAt = due
+		}
+	}
+	d.Available = len(available)
+	return d, nil
+}
+
+type UpdateRow struct {
+	Folder                   string
+	Revision                 hub.Revision
+	Pinned, Fixed, Reversing bool
+	Ignored, JobID           string
+	State                    State
+	StagedAt                 time.Time
+	Candidate                *Candidate
+}
+
+func (q *Queue) Updates() ([]UpdateRow, error) {
+	models, err := q.catalog.Tracked()
+	if err != nil {
+		return nil, err
+	}
+	active := map[string]Job{}
+	q.mu.Lock()
+	for _, e := range q.jobs {
+		if e.State != Complete && e.State != Canceled {
+			j := e.Job
+			j.Items = slices.Clone(j.Items)
+			active[modelDir(e.Revision)] = j
+		}
+	}
+	q.mu.Unlock()
+	var rows []UpdateRow
+	for _, v := range models {
+		m := v.Installed
+		r := UpdateRow{Folder: m.Folder, Revision: m.Revision, Pinned: v.Pinned, Fixed: v.Fixed, Ignored: v.Ignored, Candidate: v.Candidate}
+		if j, ok := active[m.Folder]; ok {
+			r.JobID, r.State, r.StagedAt = j.ID, j.State, j.StagedAt
+			if j.Base != nil {
+				r.Revision = j.Base.Revision
+				r.Reversing = j.Journal != nil && j.Journal.Reverse
+				c := &Candidate{SHA: j.Revision.SHA}
+				if v.Candidate != nil && v.Candidate.SHA == c.SHA {
+					c.Outside = v.Candidate.Outside
+				}
+				c.Changes, c.Bytes, c.Delta = changes(*j.Base, j.manifest().selection())
+				r.Candidate = c
+			}
+		}
+		if r.Candidate != nil {
+			r.Candidate.Target = hub.Selection{}
+		}
+		rows = append(rows, r)
+	}
+	return rows, nil
+}

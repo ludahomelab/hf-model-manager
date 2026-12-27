@@ -33,6 +33,8 @@ type server struct {
 	csrf     string
 	analyses cache[hub.Analysis]
 	plans    cache[review]
+	swaps    cache[approval]
+	swapMu   sync.Mutex
 }
 
 // Keep immutable, short-lived approvals in memory. Dry runs never write
@@ -87,15 +89,20 @@ func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	files := http.FileServerFS(static)
-	for _, name := range []string{"app.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+	for _, name := range []string{"app.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
 		mux.Handle("GET /"+name, files)
 	}
-	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library"} {
+	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = shell.Execute(w, s.csrf)
 		})
 	}
+	mux.HandleFunc("GET /ui/updates", respond(s.updates))
+	mux.HandleFunc("POST /ui/schedule", respond(s.schedule))
+	mux.HandleFunc("POST /ui/check", respond(s.check))
+	mux.HandleFunc("POST /ui/update", respond(s.updateAction))
+	mux.HandleFunc("POST /ui/swap", respond(s.swap))
 	mux.HandleFunc("GET /ui/state", respond(s.state))
 	mux.HandleFunc("POST /ui/connect", respond(s.connect))
 	mux.HandleFunc("POST /ui/confirm", respond(s.confirm))
@@ -190,11 +197,22 @@ func failure(w http.ResponseWriter, err error) {
 }
 
 func (s *server) state(*http.Request) (any, error) {
-	info, _, _, err := s.runtime.Session()
+	info, q, _, err := s.runtime.Session()
 	if err != nil {
 		return nil, download.ErrStorage
 	}
-	return info, nil
+	if q == nil {
+		return info, nil
+	}
+	t, err := s.runtime.Tracker()
+	if err != nil {
+		return nil, err
+	}
+	d, err := q.Dashboard(t.Status().ReminderDays)
+	return struct {
+		download.Setup
+		Dashboard download.Dashboard
+	}{info, d}, err
 }
 func (s *server) connect(r *http.Request) (any, error) {
 	if err := s.runtime.Connect(); err != nil {
@@ -289,6 +307,19 @@ func (s *server) model(r *http.Request) (any, error) {
 		rev, err = s.hub.Resolve(r.Context(), page.Refs.Repo, ref)
 		if err != nil {
 			return nil, err
+		}
+		if len(ref) >= 7 && strings.HasPrefix(rev.SHA, strings.ToLower(ref)) {
+			rev.RefKind = "commit"
+		}
+		for _, branch := range page.Refs.Branches {
+			if branch.Name == ref {
+				rev.RefKind = "branch"
+			}
+		}
+		for _, tag := range page.Refs.Tags {
+			if tag.Name == ref {
+				rev.RefKind = "tag"
+			}
 		}
 	}
 	a, err := s.hub.Analyze(r.Context(), rev)

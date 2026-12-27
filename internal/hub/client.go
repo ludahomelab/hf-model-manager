@@ -28,6 +28,15 @@ func New(token string) *Client {
 	return &Client{origin, &http.Client{Timeout: 30 * time.Second}, token}
 }
 
+// WithTransport isolates request budgeting from unrelated interactive calls.
+func (c *Client) WithTransport(rt http.RoundTripper) *Client {
+	clone := *c
+	client := *c.http
+	client.Transport = rt
+	clone.http = &client
+	return &clone
+}
+
 // HTTPError exposes retry hints without including response bodies or credentials.
 type HTTPError struct {
 	Status                int
@@ -210,6 +219,7 @@ func (c *Client) Refs(ctx context.Context, repo string) (Refs, error) {
 
 type Revision struct {
 	Repo, Ref, SHA string
+	RefKind        string `json:",omitempty"`
 	Library        string `json:"library_name"`
 	Tags           []string
 	Safetensors    struct{ Total int64 }
@@ -232,6 +242,7 @@ func (c *Client) Resolve(ctx context.Context, repo, ref string) (Revision, error
 		return Revision{}, errors.New("invalid or mismatched commit")
 	}
 	r.Repo, r.Ref = info.Repo, ref
+	r.RefKind = ""
 	if response.ID != "" {
 		if !repoID.MatchString(response.ID) {
 			return Revision{}, errors.New("invalid canonical repository ID")

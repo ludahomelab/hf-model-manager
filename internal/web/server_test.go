@@ -17,7 +17,7 @@ func TestBrowserBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	var csrf string
-	for _, path := range []string{"/", "/search", "/model", "/downloads", "/library", "/style.css", "/app.js", "/model.js", "/ui.js", "/logo.svg"} {
+	for _, path := range []string{"/", "/search", "/model", "/downloads", "/library", "/updates", "/theme.js", "/updates.js", "/style.css", "/app.js", "/model.js", "/ui.js", "/logo.svg"} {
 		r := httptest.NewRequest("GET", path, nil)
 		r.Host = "localhost"
 		w := httptest.NewRecorder()

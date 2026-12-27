@@ -57,6 +57,7 @@ type Queue struct {
 	planners    sync.WaitGroup
 	lib         *Library
 	store       Store
+	catalog     *Catalog
 	margin      uint64
 	closed      bool
 	changed     chan struct{}
@@ -110,7 +111,7 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 	q := &Queue{
 		release:  sync.OnceFunc(store.session.Unlock),
 		planning: make(map[string]bool),
-		lib:      lib, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
+		lib:      lib, catalog: store, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
 		slots: make(chan struct{}, 2), source: src, interval: checkpointInterval,
 		rename: unix.Renameat2, syncPart: syncEntry, retryWindow: options.RetryWindow,
 	}
@@ -172,9 +173,12 @@ func validateJob(j Job, library string) error {
 		return ErrStorage
 	}
 	switch j.State {
-	case Queued, Transferring, WaitingRetry, Paused, WaitingStorage, WaitingSpace, Failed, Publishing, Recovery, Canceling, Canceled, Complete, importing:
+	case Staged, Swapping, Cleaning, Queued, Transferring, WaitingRetry, Paused, WaitingStorage, WaitingSpace, Failed, Publishing, Recovery, Canceling, Canceled, Complete, importing:
 	default:
 		return ErrState
+	}
+	if err := validateUpdate(j); err != nil {
+		return err
 	}
 	s := hub.Selection{Revision: j.Revision, ChoiceIDs: j.ChoiceIDs, Explicit: j.Explicit}
 	for _, it := range j.Items {
@@ -185,7 +189,7 @@ func validateJob(j Job, library string) error {
 		return err
 	}
 	for i, it := range j.Items {
-		if it.RetainedOnly && !it.Reused {
+		if it.RootPart && j.Base == nil || it.RetainedOnly && !it.Reused {
 			return ErrConflict
 		}
 		if it.Reused && (it.Owner != (Identity{}) || it.Offset != 0 || it.Published) {
@@ -310,7 +314,7 @@ func (q *Queue) Resume(id string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	e := q.jobs[id]
-	if q.closed || e == nil || e.stop != nil || e.State == Canceled || e.State == Complete {
+	if q.closed || e == nil || e.stop != nil || protected(e.State) || e.State == Canceled || e.State == Complete {
 		return ErrState
 	}
 	if err := q.lib.check(); err != nil {
@@ -345,7 +349,7 @@ func (q *Queue) interrupt(id string, cause error) error {
 		q.mu.Unlock()
 		return ErrState
 	}
-	if e.State == Publishing || e.State == Recovery {
+	if e.State == Publishing || e.State == Recovery || protected(e.State) {
 		q.mu.Unlock()
 		return ErrPublishing
 	}
@@ -501,6 +505,9 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 			}
 		} else if err != nil {
 			state = blocked(err)
+		} else if e.Base != nil {
+			state = Staged
+			e.StagedAt = time.Now()
 		}
 	}
 	if saveErr := q.transition(e, state, err); saveErr != nil {
@@ -593,6 +600,11 @@ func (q *Queue) execute(ctx context.Context, e *entry) error {
 			return err
 		}
 		if err == nil {
+			if e.Base != nil {
+				job := e.Job
+				q.mu.Unlock()
+				return q.validateIndexes(job)
+			}
 			err = q.transition(e, Publishing, nil)
 			q.mu.Unlock()
 			if err != nil {
@@ -647,7 +659,7 @@ func (q *Queue) cleanup(e *entry) error {
 }
 
 func (q *Queue) remove(id string, i int, it Item) error {
-	dir, err := q.lib.parent(it.Destination, false)
+	dir, err := q.lib.parent(it.partPath(), false)
 	if err != nil {
 		return err
 	}

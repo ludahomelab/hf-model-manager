@@ -358,3 +358,99 @@ func TestWebTooLargeToFit(t *testing.T) {
 	}
 	b.call("download", map[string]string{"ID": plan.ID}, nil, 409)
 }
+
+func TestWebStagedUpdateNeedsFreshConfirmation(t *testing.T) {
+	const next = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	f := new(fixture)
+	var advance atomic.Bool
+	mockHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if advance.Load() {
+			switch r.URL.Path {
+			case "/api/models/" + fixtureRepo + "/revision/main":
+				fmt.Fprintf(w, `{"sha":%q}`, next)
+				return
+			case "/api/models/" + fixtureRepo + "/tree/" + next:
+				json.NewEncoder(w).Encode([]any{treeFile(weight, []byte("new")), treeFile("extra.gguf", []byte("excluded"))})
+				return
+			case "/" + fixtureRepo + "/resolve/" + next + "/" + weight:
+				fmt.Fprint(w, "new")
+				return
+			}
+		}
+		f.serve(w, r)
+	})
+	root := t.TempDir()
+	b := openUI(t, download.FixtureRuntime(t, t.TempDir(), root))
+	b.initialize()
+	var model modelResponse
+	b.call("model?repo="+fixtureRepo, nil, &model, 200)
+	var plan struct{ ID string }
+	b.call("plan", map[string]any{"ID": model.ID, "Choices": []string{weight}}, &plan, 200)
+	b.call("download", map[string]string{"ID": plan.ID}, nil, 200)
+	waitIdle := func() {
+		t.Helper()
+		res := b.request("/ui/events", nil)
+		defer res.Body.Close()
+		if _, err := io.Copy(io.Discard, res.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitIdle()
+	advance.Store(true)
+	cfg := download.Schedule{Days: 2, ReminderDays: 3, At: "10:20"}
+	b.call("schedule", cfg, nil, 200)
+
+	// Even a manual check followed by fetching the results must work while
+	// the share is unavailable. A marker probe would latch the session off.
+	if err := os.Rename(root, root+".away"); err != nil {
+		t.Fatal(err)
+	}
+	b.call("check", struct{}{}, nil, 200)
+	var data struct {
+		Models    []download.UpdateRow
+		Status    download.CheckStatus
+		Dashboard download.Dashboard
+	}
+	b.call("updates", nil, &data, 200)
+	if data.Status.Schedule != cfg || len(data.Models) != 1 || data.Models[0].Candidate == nil || data.Models[0].Candidate.Bytes != 3 {
+		t.Fatal(data)
+	}
+	if err := os.Rename(root+".away", root); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	b.call("update", map[string]string{"Action": "stage", "Folder": fixtureRepo, "Candidate": data.Models[0].Candidate.ID}, &id, 200)
+	waitIdle()
+	b.call("updates", nil, &data, 200)
+	row := data.Models[0]
+	if row.State != download.Staged || data.Dashboard.StagedBytes != 3 || !data.Dashboard.ReminderAt.Equal(row.StagedAt.AddDate(0, 0, 3)) {
+		t.Fatal(data)
+	}
+	preview := map[string]any{"Action": "swap", "IDs": []string{id}}
+	var approval, stale struct {
+		Token  string
+		Models []download.UpdateRow
+	}
+	b.call("update", preview, &stale, 200)
+	b.call("update", preview, &approval, 200)
+	if approval.Token == "" || len(approval.Models) != 1 || approval.Models[0].Candidate.SHA != next {
+		t.Fatal(approval)
+	}
+	b.call("swap", map[string]any{"Token": approval.Token, "ClientsClosed": false}, nil, 400)
+	dest := filepath.Join(root, fixtureRepo, weight)
+	if info, err := os.Stat(dest); err != nil || info.Size() != 512<<10 {
+		t.Fatal(info, err)
+	}
+	confirm := map[string]any{"Token": approval.Token, "ClientsClosed": true}
+	var done []download.SwapResult
+	b.call("swap", confirm, &done, 200)
+	if len(done) != 1 || done[0].Problem != "" {
+		t.Fatal(done)
+	}
+	b.call("swap", confirm, nil, 409)
+	confirm["Token"] = stale.Token
+	b.call("swap", confirm, nil, 409)
+	if raw, err := os.ReadFile(dest); err != nil || string(raw) != "new" {
+		t.Fatal(err, string(raw))
+	}
+}

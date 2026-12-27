@@ -18,6 +18,7 @@ type Runtime struct {
 	options      Options
 	probe        inspector
 	catalog      *Catalog
+	tracker      *Tracker
 	lib          *Library
 	queue        *Queue
 	preview      Setup
@@ -50,7 +51,13 @@ func (r *Runtime) Connect() error {
 		if err != nil {
 			return err
 		}
-		r.catalog = c
+		t, err := newTracker(c, r.options.Token)
+		if err != nil {
+			c.Close()
+			return err
+		}
+		r.catalog, r.tracker = c, t
+		t.start()
 	}
 	p, err := r.catalog.Pairing()
 	if errors.Is(err, sql.ErrNoRows) {
@@ -89,6 +96,9 @@ func (r *Runtime) Close() error {
 	defer r.mu.Unlock()
 	r.disconnect()
 	if r.catalog != nil {
+		r.tracker.cancel()
+		<-r.tracker.done
+		r.tracker = nil
 		err := r.catalog.Close()
 		r.catalog = nil
 		return err
@@ -206,4 +216,26 @@ func (r *Runtime) Confirm(action, confirmation string, verify bool) (RebuildRepo
 		}
 	}
 	return report, r.start(l)
+}
+
+// UpdateQueue returns only in-memory state for the catalog-only Updates
+// read path. Mutations still require a validated live Session.
+func (r *Runtime) UpdateQueue() (*Queue, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.queue == nil {
+		return nil, ErrStorage
+	}
+	return r.queue, nil
+}
+
+// Tracker is deliberately independent of Session. Even a manual check must
+// not touch the mount, marker or filesystem statistics.
+func (r *Runtime) Tracker() (*Tracker, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tracker == nil {
+		return nil, ErrStorage
+	}
+	return r.tracker, nil
 }

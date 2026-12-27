@@ -142,6 +142,9 @@ type metadataReader func(string, any) error
 
 // Index members are relative to the index directory and must exist in the pinned tree.
 func indexFiles(p string, sizes map[string]int64, read metadataReader) ([]string, error) {
+	if read == nil {
+		return indexedSeries(p, sizes)
+	}
 	var idx struct {
 		Weights map[string]string `json:"weight_map"`
 	}

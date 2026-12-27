@@ -102,18 +102,18 @@ func (q *Queue) prepare(s hub.Selection) (Job, error) {
 }
 
 func (q *Queue) Preflight(s hub.Selection) (Space, error) {
-	_, space, err := q.submit(s, false, nil)
+	_, space, err := q.submit(s, false, nil, "")
 	return space, err
 }
 
 func (q *Queue) Enqueue(s hub.Selection) (string, error) {
-	id, _, err := q.submit(s, true, nil)
+	id, _, err := q.submit(s, true, nil, "")
 	return id, err
 }
 
 // Claim just this folder while checking existing hashes. Other transfers,
 // checkpoints, cancellation and progress reads must not wait for disk scans.
-func (q *Queue) submit(s hub.Selection, start bool, approved []Item) (string, Space, error) {
+func (q *Queue) submit(s hub.Selection, start bool, approved []Item, candidate string) (string, Space, error) {
 	key := folded(modelDir(s.Revision))
 	q.mu.Lock()
 	if q.closed {
@@ -133,7 +133,13 @@ func (q *Queue) submit(s hub.Selection, start bool, approved []Item) (string, Sp
 	q.planners.Add(1)
 	q.mu.Unlock()
 	defer q.planners.Done()
-	j, err := q.prepare(s)
+	var j Job
+	var err error
+	if candidate != "" {
+		j, err = q.prepareStage(s, candidate)
+	} else {
+		j, err = q.prepare(s)
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	delete(q.planning, key)
@@ -166,6 +172,6 @@ func (q *Queue) EnqueueReviewed(s hub.Selection, approved []Item) (string, error
 	if len(approved) == 0 {
 		return "", ErrState
 	}
-	id, _, err := q.submit(s, true, approved)
+	id, _, err := q.submit(s, true, approved, "")
 	return id, err
 }

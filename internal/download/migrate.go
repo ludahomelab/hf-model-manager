@@ -70,9 +70,18 @@ func (c *Catalog) migrate(legacy []string) error {
 			if _, err := tx.Exec(schemaV2); err != nil {
 				return err
 			}
-			_, err := tx.Exec("PRAGMA user_version=2")
-			return err
+			fallthrough
 		case 2:
+			if _, err := tx.Exec(`CREATE TABLE update_settings (id INTEGER PRIMARY KEY CHECK(id=1), settings BLOB NOT NULL);
+            CREATE TABLE candidates (
+                folder_key TEXT PRIMARY KEY REFERENCES models(folder_key) ON DELETE CASCADE,
+                ready INTEGER NOT NULL, result BLOB NOT NULL
+            );
+            PRAGMA user_version=3;`); err != nil {
+				return err
+			}
+			fallthrough
+		case 3:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)

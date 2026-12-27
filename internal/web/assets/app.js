@@ -1,11 +1,12 @@
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
+import {updates,showStorage} from './updates.js'
 import {model} from './model.js'
 
 const page = location.pathname.slice(1) || 'search'
 const params = new URLSearchParams(location.search)
 const storage = document.querySelector('#storage')
 const nav = document.querySelector('nav')
-for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library']]) {
+for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library'],['updates','Updates']]) {
   nav.append(h('a',{href:'/'+path},icon(path),label))
 }
 
@@ -101,7 +102,7 @@ function search() {
   return load()
 }
 
-function library(data) {
+function library(data,attention) {
   title('Library','library')
   const models=data.Models||[]
   const m=data.Mount
@@ -121,16 +122,18 @@ function library(data) {
     const r=v.Revision
     const files=h('details','files',h('summary',null,icon('right'),'View '+count(v.Files.length,'file')))
     files.ontoggle=()=>{if(files.open && files.childElementCount===1) files.append(h('div','sub commit','Commit',h('code',null,r.SHA)),...v.Files.map(fileRow))}
-    main.append(h('article','panel libraryItem',
+    const blocked=attention?.includes(v.Folder)
+    main.append(h('article','panel libraryItem'+(blocked?' inconsistent':''),
       h('div','between',row(badge(r.Repo.split('/')[0]),h('div','break',
         h('h3',null,r.Repo),h('div','sub',icon('branch'),r.Ref,h('code',{title:r.SHA},r.SHA.slice(0,12))))),
         h('strong','amount',size(total(v.Files)))),
       h('div','sub path',icon('folder'),m.Path+'/'+v.Folder),
-      h('div','libraryActions',files,link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small'))))
+      blocked?link('Maintenance required · Keep this model closed','/updates','message error'):h('div','libraryActions',files,link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small'))))
   }
 }
 
 const states={
+  staged:'Ready to swap',swapping:'Swap interrupted',cleaning:'Cleanup required',
   queued:'Queued',transferring:'Downloading',waiting_retry:'Retrying',paused:'Paused',waiting_storage:'Storage unavailable',
   waiting_space:'Waiting for space',failed:'Failed',publishing:'Publishing',recovery_required:'Publication interrupted',
   canceling:'Canceling',canceled:'Canceled',complete:'Complete'
@@ -194,7 +197,7 @@ async function downloads() {
         }
       }
     } else samples.delete(j.ID)
-    const percent=done?100:Math.min(100,Math.floor(100*j.Received/(j.Bytes||1)))
+    const percent=done||j.State==='staged'?100:Math.min(100,Math.floor(100*j.Received/(j.Bytes||1)))
     const meter=meters.get(j.ID)
     meter.bar.value=percent
     meter.percent.textContent=percent+'%'
@@ -216,12 +219,14 @@ async function downloads() {
         catch(e) {watch(await api('jobs'));list.prepend(errorBox(e))}
       },'button small '+(verb==='cancel'?'danger':''),verb))
     }
+    const staged=['staged','swapping','cleaning'].includes(j.State)
+    if (staged) controls.append(link('Review in Updates','/updates','button small'))
     if (['queued','transferring','waiting_retry'].includes(j.State)) action('pause','Pause')
-    if (!j.Running && !['complete','canceled','canceling'].includes(j.State)) action('resume','Resume')
-    if (!['complete','canceled','publishing','recovery_required','canceling'].includes(j.State)) action('cancel','Cancel')
+    if (!staged && !j.Running && !['complete','canceled','canceling'].includes(j.State)) action('resume','Resume')
+    if (!staged && !['complete','canceled','publishing','recovery_required','canceling'].includes(j.State)) action('cancel','Cancel')
     if (j.State==='canceling' && !j.Running) action('cancel','Retry cancellation')
     if (done) controls.append(link('Open library','/library','textlink'))
-    const tone=done?'green':j.State==='transferring'?'blue':j.Problem?'amber':''
+    const tone=done||j.State==='staged'?'green':staged?'error':j.State==='transferring'?'blue':j.Problem?'amber':''
     return h('article','panel job',
       h('div','between',row(badge(j.Repo.split('/')[0]),h('div','break',h('h3',null,j.Repo),
         h('div','sub',icon('branch'),j.Ref+' · '+count(j.Files,'file')))),pill(states[j.State],tone)),
@@ -258,7 +263,10 @@ async function downloads() {
       if (source!==stream) return
       const data=JSON.parse(e.data)
       draw(data)
-      if (!data.Active) stream.close()
+      if (!data.Active) {
+        stream.close()
+        api('state').then(showStorage).catch(e=>list.prepend(errorBox(e)))
+      }
     }
     source.onerror=()=>{
       if (source!==stream) return
@@ -275,14 +283,15 @@ async function start() {
   try {info=await api('state')} catch(e){storageError(e);return}
   setMount(info.Mount.Path)
   if(info.Action) { setup(info);return }
-  storage.replaceChildren(icon('drive'),size(info.Mount.Available)+' free')
+  showStorage(info)
   try {
     if (page==='search') await search()
     if (page==='model') {
       main.replaceChildren(h('p',{role:'status'},'Analyzing model files…'))
       await model(params)
     }
-    if (page==='library') library(await api('library'))
+    if (page==='library') library(await api('library'),info.Dashboard.Attention)
+    if (page==='updates') await updates()
     if (page==='downloads') await downloads()
   } catch(e) {
     main.replaceChildren(errorBox(e),h('div','actions',button('Try again',()=>location.reload()),link('Back to search','/search','textlink')))
