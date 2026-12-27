@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -69,13 +70,16 @@ func (q *Queue) file(ctx context.Context, e *entry, i int) error {
 		return err
 	}
 	it := e.Items[i]
-	dir, err := q.lib.parent(it.Destination, true)
+	dir, err := q.lib.parent(it.partPath(), e.Base == nil)
 	if err != nil {
 		return err
 	}
 	defer dir.Close()
-	if err = absent(dir, path.Base(it.Destination)); err != nil {
-		return err
+	replacing := e.Base != nil && slices.ContainsFunc(e.Base.Files, func(old Mapping) bool { return old.Destination == it.Destination })
+	if !it.RootPart && !replacing {
+		if err = absent(dir, path.Base(it.Destination)); err != nil {
+			return err
+		}
 	}
 	name := partName(e.ID, i)
 	var f *os.File

@@ -10,6 +10,9 @@ import (
 type State string
 
 const (
+	Staged         State = "staged"
+	Swapping       State = "swapping"
+	Cleaning       State = "cleaning"
 	Queued         State = "queued"
 	Transferring   State = "transferring"
 	Paused         State = "paused"
@@ -38,10 +41,14 @@ type Item struct {
 	Offset       int64
 	Published    bool
 	Reused       bool // Already installed. Never owned by this job.
+	RootPart     bool `json:",omitempty"` // A new subdirectory must stay invisible until swap.
 	RetainedOnly bool // Reused but outside this pick. Persist for publication replay.
 }
 
 type Job struct {
+	Base                *Manifest    `json:",omitempty"`
+	Journal             *SwapJournal `json:",omitempty"`
+	StagedAt            time.Time    `json:",omitzero"`
 	CreatedAt           time.Time
 	ID, Library         string
 	Revision            hub.Revision

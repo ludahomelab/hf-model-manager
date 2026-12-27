@@ -12,6 +12,7 @@ export function h(tag, attrs, ...children) {
 
 const icons = {
   search: 'M20.5 20.5 16 16 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
+  updates:'M3 10a9 9 0 0 1 15-5l3 3m0-6v6h-6M21 14a9 9 0 0 1-15 5l-3-3m0 6v-6h6',
   downloads: 'M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',
   library: 'M4 4v16M8 4v16M12 5v15M16 4l5 15',
   folder: 'M3 19V5h7l2 3h9v11z',

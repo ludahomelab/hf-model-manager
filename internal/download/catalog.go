@@ -276,6 +276,9 @@ func (c *Catalog) Load() ([]Job, error) {
 }
 
 func install(tx *sql.Tx, m Manifest) error {
+	if _, err := tx.Exec("DELETE FROM candidates WHERE folder_key=?", folded(m.Folder)); err != nil {
+		return err
+	}
 	raw, err := m.encode()
 	if err != nil {
 		return err
@@ -286,7 +289,7 @@ func install(tx *sql.Tx, m Manifest) error {
 	_, err = tx.Exec(`INSERT INTO models(folder_key,folder,repo,ref,installed_sha,manifest,tracked_ref,pinned)
 		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(folder_key) DO UPDATE SET
 		installed_sha=excluded.installed_sha, manifest=excluded.manifest`,
-		key, m.Folder, r.Repo, r.Ref, r.SHA, raw, r.Ref, isHash(r.Ref, 40))
+		key, m.Folder, r.Repo, r.Ref, r.SHA, raw, r.Ref, fixed(r))
 	if err != nil {
 		return err
 	}

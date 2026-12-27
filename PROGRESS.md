@@ -1,8 +1,18 @@
 # HF Model Manager • handoff
 
-**Milestone 5 review fixes complete on PR #5.** Based on merged main dfd4779. Added cmd/hf-model-manager and internal/web with embedded assets, first-run confirmation and adoption, public search, revision and file pickers, exact dry runs, downloads and the library. See DESIGN.md for startup flags, including `-allowed-hosts tower.local` for access by hostname. The unprotected interface defaults to port 18473. Keep it on a trusted network.
+**Milestone 6 ready for review.** Based on merged main 7a64503. Updates now has scheduled and manual checks, branch policies, exact selection diffs, changed-only staging, a staged byte total, reminders and confirmed swaps with recovery. The top bar offers Auto, Light and Dark on every page. The unprotected interface still defaults to port 18473. Keep it on a trusted network.
 
-**Next task only is milestone 6.** Implement scheduled update checks, commit diffs, ignore and pin, changed-only staging and journaled swaps with explicit client shutdown confirmation. Keep Add files pinned to the installed commit. Preserve the approved staged byte totals, reminders, per-model and bulk discard and single Swap all staged confirmation. Restore UI and verification remain milestone 7. Settings, authentication, token entry and the Hermes API remain milestone 8. No blocking questions.
+**Next task only is milestone 7.** Add restore from the catalog to the UI, scheduled verification, targeted repair and notifications. Keep repairs behind the same client shutdown confirmation. General settings, authentication, token entry and the Hermes API remain milestone 8. No blocking questions.
+
+## Milestone 6 checks and findings
+
+- Go 1.26.12 from ~/.local/bin on Linux amd64. Passed `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, a CGO-disabled binary build, module verification, JavaScript syntax checks and whitespace checks. 90 top-level tests. Combined statement coverage across repository packages was 82.8%. Ran the command on loopback with disposable paths. Checked the unprotected banner, CSP, Host rules and safe refusal of ordinary directories without writes.
+- A virtual clock covered two weeks of downtime, one catch-up, model spacing, disabled checks, persisted 429 cooldowns and a successful response with zero budget remaining. Mock Hub requests were restricted to API paths during checks. Linux inotify saw zero opens or reads on the watched library root, owner and model directories. Both the manual check and its results worked while the temporary share was moved away. An earlier version of the test renamed the marker itself, which correctly invalidated the session by changing its ctime. Kept the guard intact and moved the containing directory for the test.
+- Covered per-ref tracking, commit and tag skips, pinning, ignore followed by a different SHA, re-split GGUF groups, ambiguous picks, new shards, indexes, explicit extras and Diffusers variants. Checked shared bytes stayed untouched, a revision-only swap fetched no payload and a new component subdirectory stayed invisible until confirmation.
+- Reopened the SQLite catalog after simulated interruptions immediately before and after each of seven rename operations. All 28 forward and rollback cases passed. Also tested a second interruption during rollback, transaction failure, interrupted cleanup, a foreign destination, discard, bulk success and a middle EXDEV failure. An open Linux reader could still read the old content. A controlled free-space reading triggered the delayed-space warning without giving other jobs credit for removed bytes.
+- Chromium and Playwright exercised setup through download, scheduling, checks, staging, bulk approval and an injected failure at catalog commit. Reloaded the red recovery view, confirmed shutdown again and finished the swap. The HTTP test rejected unchecked, stale and reused approvals. Auto followed OS changes, manual selection survived reload and blocked storage still allowed theme changes. No browser errors or external requests and zero requests in a 2.4-second idle observation.
+- Both palettes have a WCAG AA regression test for text and status badges. The lowest rendered text ratios measured in Chromium were 5.49 to 1 in Light and 5.43 to 1 in Dark. See [the desktop and mobile screenshots](docs/review/milestone-6) for local fixture data. Sparse fixtures may display logical sizes larger than allocated bytes.
+- All Hub traffic used mocks. No public model transfers, blocked domains or unresolved test failures. Real Samba handles, large btrfs swaps, physical power loss and client behavior remain Unraid hardware checks. A rollback can leave empty newly created directories. No automatic deletion of unfamiliar directories or files.
 
 ## Milestone 5 checks and findings
 
@@ -51,6 +61,12 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 **Approved and deferred until after milestone 10.** Parallel ranges will be opt-in and off by default. Measure single-stream speed on the Unraid node first. The 4.08× cloud speedup was a single proxy-mediated comparison. Out-of-order writes may fragment extents and reduce btrfs compression. Safe resume needs durable per-range state and ordered verification. The benchmark was separate from the app. Production still uses one stream per file.
 
 ## Decision log
+
+- Keep the schedule off by default to avoid unsolicited Hub requests. Use a sleeping timer, calendar days in server time and one catch-up after startup. Persist the cooldown and next folder so rate limits do not repeatedly restart the batch.
+- Use SQLite schema v3 for the schedule and candidate plans, separate from installed manifests. Compare pinned API trees using saved choices and exact picks. Defer index content checks to staging to keep checks independent of the share and Hub payloads.
+- Reuse the durable queue for changed files. Keep verified parts hidden and protect staged jobs from ordinary cancel, resume and publication. Use the model root for a new subdirectory’s part so staging makes no visible directory. Sync both parents when moving it at swap time.
+- Require one fresh confirmation for the reviewed set. Journal both directions in the job snapshot. Keep originals until the catalog commits, then retry only owned cleanup. Stop a bulk swap on failure. Use measured free space even after unlink because SMB clients can retain old inodes.
+- Use a seven-day in-app reminder by default. Persist the staging time and use a browser deadline so reminders need no polling. Keep the theme local to each browser and apply it with an external blocking script before first paint to preserve CSP.
 
 - Check Host before dispatch on every route. Allow any well-formed IPv4 literal or bracketed IPv6 literal without a zone. IP literals bypass DNS and the Unraid LAN address can be absent from Docker bridge interfaces, so no interface lookup is needed. Restrict names to localhost and exact entries in `-allowed-hosts` even with a matching Origin. Never resolve request names or trust forwarding headers.
 - Carry the picker’s Search or Library tab through review. Keep structured missing-part counts and job cause codes separate from the diagnostic text so the UI can show a plain next step without parsing error strings. Existing job snapshots without a code still get guidance based on state.
@@ -120,7 +136,6 @@ Milestone 1 checked 28 research links successfully (GitHub source files via raw 
 
 ## Remaining sequence and acceptance checks
 
-6. Scheduler, diffs, ignore/pin and safe swap.
 7. Restore UI using the catalog APIs, scheduled verify, repair and notifications.
 8. Settings, auth, Hermes REST and API.md.
 9. Dockerfile, Unraid template, GHCR workflow and GUI/client README including private pulls.
