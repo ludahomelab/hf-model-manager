@@ -30,7 +30,7 @@ func main() {
 	}
 	manager := download.NewRuntime(*data, *models, download.Options{Margin: *margin})
 	defer manager.Close()
-	handler, err := web.New(manager, *allowedHosts)
+	handler, err := web.NewServer(manager, *allowedHosts, *host, *port)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func main() {
 			log.Print(err)
 		}
 	}()
-	log.Printf("Unprotected UI on %s. Use a trusted network only.", srv.Addr)
+	log.Printf("UI on %s. Use a trusted network and set a password in Settings.", srv.Addr)
 	if err := srv.Serve(listener); err != http.ErrServerClosed {
 		log.Print(err)
 		stop()

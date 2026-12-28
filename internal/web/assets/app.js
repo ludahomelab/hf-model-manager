@@ -1,13 +1,14 @@
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
 import {updates,showStorage} from './updates.js'
 import {recovery,restore,notifications} from './recovery.js'
+import {settings,login} from './settings.js'
 import {model} from './model.js'
 
 const page = location.pathname.slice(1) || 'search'
 const params = new URLSearchParams(location.search)
 const storage = document.querySelector('#storage')
 const nav = document.querySelector('nav')
-for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library'],['updates','Updates'],['recovery','Recovery']]) {
+for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library'],['updates','Updates'],['recovery','Recovery'],['settings','Settings']]) {
   nav.append(h('a',{href:'/'+path},icon(path),label))
 }
 
@@ -77,7 +78,7 @@ function search() {
   const table=h('div','panel resultsTable',h('div','result tablehead',
     h('span',null,'Model'),h('span',null,'Format'),h('span',null,'Downloads'),h('span',null,'Likes')))
   const direct=/^[\w][\w.-]*\/[\w][\w.-]*$/.test(query)
-  main.replaceChildren(heading('Search models','Find public models on Hugging Face and choose the files to keep locally.'),form,
+  main.replaceChildren(heading('Search models','Find models on Hugging Face and choose the files to keep locally.'),form,
     direct && link('Open '+query+' directly →',url('/model',{repo:query}),'textlink direct') || '',
     h('div','between sectionTitle',h('h2',null,query?'Results for “'+query+'”':'Browse models'),countLabel),
     results,status)
@@ -165,7 +166,7 @@ function jobMessage(j) {
     case 'conflict':
       return 'A file has changed or is in the way. Check the model folder for changes before choosing Resume.'
     case 'access':
-      return 'Hugging Face denied access. Check the model’s access terms or choose a public model.'
+      return 'Hugging Face denied access. Test the token in Settings and check the model’s access terms.'
     case 'missing':
       return 'Hugging Face could not find this file. Cancel this download and choose another revision.'
     case 'retry_expired':
@@ -282,6 +283,14 @@ async function downloads() {
 }
 
 async function start() {
+  if(document.documentElement.dataset.locked==='true'){login();return}
+  document.querySelector('#logout')?.addEventListener('click',async()=>{
+    try{await api('logout',{});location.reload()}catch(e){main.prepend(errorBox(e))}
+  })
+  if(page==='settings'){
+    try{await settings()}catch(e){storageError(e)}
+    return
+  }
   if (page==='notifications') {
     try {await notifications()} catch(e){storageError(e)}
     return

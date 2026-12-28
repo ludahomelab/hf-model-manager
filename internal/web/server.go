@@ -1,8 +1,9 @@
 // Package web serves the embedded browser UI. Its same-origin JSON handlers
-// are private to the UI, independent of the future authenticated REST API.
+// are private to the UI, independent of the authenticated REST API.
 package web
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/json"
@@ -29,6 +30,8 @@ var assets embed.FS
 var shell = template.Must(template.ParseFS(assets, "assets/index.html"))
 
 type server struct {
+	auth     *browserAuth
+	startup  startup
 	runtime  *download.Runtime
 	hub      *hub.Client
 	csrf     string
@@ -78,28 +81,50 @@ func (c *cache[T]) get(id string, consume bool) (T, error) {
 }
 
 var (
-	errExpired = errors.New("review expired")
-	errInput   = errors.New("invalid request")
+	errSwap     = errors.New("swap interrupted")
+	errSettings = errors.New("invalid settings")
+	errExpired  = errors.New("review expired")
+	errInput    = errors.New("invalid request")
 )
 
 func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
+	return NewServer(runtime, allowedHosts, "", 18473)
+}
+
+func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (http.Handler, error) {
 	names, err := parseHosts(allowedHosts)
 	if err != nil {
 		return nil, err
 	}
-	s := &server{runtime: runtime, hub: hub.New(""), csrf: rand.Text()}
+	s := &server{runtime: runtime, hub: runtime.Hub(), auth: newBrowserAuth(), startup: startupInfo(runtime, allowedHosts, bind, port), csrf: rand.Text()}
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	files := http.FileServerFS(static)
-	for _, name := range []string{"app.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+	for _, name := range []string{"app.js", "settings.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
 		mux.Handle("GET /"+name, files)
 	}
-	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates", "/recovery", "/restore", "/notifications"} {
+	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates", "/recovery", "/restore", "/notifications", "/settings"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = shell.Execute(w, s.csrf)
+			a := s.runtime.Access()
+			prefs := download.Preferences{Theme: "auto"}
+			if a != nil {
+				prefs = a.Preferences()
+			}
+			_ = shell.Execute(w, struct {
+				download.Preferences
+				CSRF   string
+				Locked bool
+			}{prefs, s.csrf, prefs.PasswordSet && s.auth.current(r, a) == nil})
 		})
 	}
+	mux.HandleFunc("POST /ui/login", s.password)
+	mux.HandleFunc("POST /ui/logout", s.logout)
+	mux.HandleFunc("POST /ui/password", s.password)
+	mux.HandleFunc("GET /ui/settings", respond(s.settings))
+	mux.HandleFunc("POST /ui/settings", respond(s.settings))
+	mux.HandleFunc("POST /ui/token", respond(s.token))
+	mux.HandleFunc("POST /ui/keys", respond(s.keys))
 	mux.HandleFunc("GET /ui/recovery", respond(s.recovery))
 	mux.HandleFunc("POST /ui/verify", respond(s.verify))
 	mux.HandleFunc("GET /ui/verification", s.verifyEvents)
@@ -131,8 +156,18 @@ func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Cache-Control", "no-store")
+		api := strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/api"
 		if !names.allows(r.Host) {
-			http.Error(w, "This address is not allowed. Open HF Model Manager using localhost, a server IP address or a hostname listed in -allowed-hosts.", http.StatusForbidden)
+			const message = "This address is not allowed. Open HF Model Manager using localhost, a server IP address or a hostname listed in -allowed-hosts."
+			if api {
+				apiWriter{w}.problem(http.StatusForbidden, message)
+			} else {
+				http.Error(w, message, http.StatusForbidden)
+			}
+			return
+		}
+		if api {
+			s.rest(w, r)
 			return
 		}
 		if r.Method == http.MethodPost {
@@ -144,14 +179,40 @@ func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		}
+		if strings.HasPrefix(r.URL.Path, "/ui/") {
+			if r.Header.Get("Authorization") != "" {
+				problem(w, 403, "Sign in through the browser.")
+				return
+			}
+			access := s.runtime.Access()
+			if access == nil && r.URL.Path != "/ui/connect" {
+				failure(w, download.ErrStorage)
+				return
+			}
+			if access != nil && r.URL.Path != "/ui/login" {
+				session := s.auth.current(r, access)
+				if session == nil {
+					w.Header().Set("X-HFMM-Login", "required")
+					problem(w, 401, "Sign in to continue.")
+					return
+				}
+				if r.URL.Path == "/ui/events" || r.URL.Path == "/ui/verification" {
+					ctx, cancel := context.WithCancel(r.Context())
+					stop := context.AfterFunc(session, cancel)
+					defer stop()
+					defer cancel()
+					r = r.WithContext(ctx)
+				}
+			}
+		}
 		mux.ServeHTTP(w, r)
 	}), nil
 }
 
-func read(r *http.Request, v any) error {
+func read[T any](r *http.Request, v *T) error {
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
-	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+	if d.Decode(&v) != nil || v == nil || d.Decode(new(any)) != io.EOF {
 		return errInput
 	}
 	return nil
@@ -164,12 +225,15 @@ func respond(f func(*http.Request) (any, error)) http.HandlerFunc {
 			failure(w, err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(v)
+		writeJSON(w, v)
 	}
 }
 
 func problem(w http.ResponseWriter, status int, msg string) {
+	if api, ok := w.(apiWriter); ok {
+		api.problem(status, msg)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
@@ -178,6 +242,12 @@ func problem(w http.ResponseWriter, status int, msg string) {
 func failure(w http.ResponseWriter, err error) {
 	var upstream *hub.HTTPError
 	switch {
+	case errors.Is(err, errSwap):
+		problem(w, 409, "Swap interrupted. Keep clients closed and review Updates in the web UI.")
+	case errors.Is(err, download.ErrToken):
+		problem(w, 400, "Hugging Face could not verify this token. Check it in your account and try again.")
+	case errors.Is(err, errSettings):
+		problem(w, 400, "Check the settings and try again. Keys need a name and only Manage keys can allow swaps.")
 	case errors.Is(err, download.ErrDestination):
 		problem(w, 400, "Check the server, topic and webhook URL. Use HTTPS for public destinations. HTTP requires a private or link-local IP address or a name ending in .local, .lan or .home.arpa.")
 	case errors.Is(err, download.ErrDelivery):
@@ -197,7 +267,7 @@ func failure(w http.ResponseWriter, err error) {
 	case errors.As(err, &upstream):
 		switch upstream.Status {
 		case 401, 403:
-			problem(w, upstream.Status, "This model requires access. Check the terms on Hugging Face or choose a public model. Token entry is not available yet.")
+			problem(w, upstream.Status, "This model requires access. Test your token in Settings and check the access terms on Hugging Face.")
 		case 404:
 			problem(w, 404, "The model, revision or card was not found. Check its name or try another revision.")
 		case 429:
@@ -232,7 +302,7 @@ func (s *server) connect(r *http.Request) (any, error) {
 	if err := s.runtime.Connect(); err != nil {
 		return nil, download.ErrStorage
 	}
-	return s.state(r)
+	return nil, nil
 }
 func (s *server) confirm(r *http.Request) (any, error) {
 	var in struct {
@@ -312,7 +382,7 @@ func (s *server) model(r *http.Request) (any, error) {
 		if ref == "" {
 			ref = "main"
 		}
-		if len(ref) > 512 || len(q.Get("repo")) > 512 {
+		if len(ref) > 512 || ref == "." || ref == ".." || len(q.Get("repo")) > 512 || !hub.ValidRepo(q.Get("repo")) {
 			return nil, errInput
 		}
 		page.Refs, err = s.hub.Refs(r.Context(), q.Get("repo"))

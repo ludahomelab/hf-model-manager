@@ -263,6 +263,11 @@ func TestWebSearchThroughDownload(t *testing.T) {
 }
 
 func TestWebLiveControl(t *testing.T) {
+	t.Run("UI", func(t *testing.T) { liveControl(t, false) })
+	t.Run("REST", func(t *testing.T) { liveControl(t, true) })
+}
+
+func liveControl(t *testing.T, rest bool) {
 	f := new(fixture)
 	f.block.Store(true)
 	mockHub(t, f.serve)
@@ -284,9 +289,18 @@ func TestWebLiveControl(t *testing.T) {
 	if scan.Err() != nil || !strings.Contains(scan.Text(), `"Active":true`) {
 		t.Fatal(scan.Err(), scan.Text())
 	}
+	var key string
+	if rest {
+		key = b.createKey("control downloads", "manage", false)
+	}
 	for _, action := range []string{"pause", "resume", "cancel"} {
 		var res struct{ Jobs []download.Progress }
-		b.call("control", map[string]string{"ID": job.ID, "Action": action}, &res, 200)
+		body := map[string]string{"ID": job.ID, "Action": action}
+		if rest {
+			b.rest(key, "jobs/control", body, 200, &res)
+		} else {
+			b.call("control", body, &res, 200)
+		}
 		if len(res.Jobs) != 1 {
 			t.Fatal(res)
 		}

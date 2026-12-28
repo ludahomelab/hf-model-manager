@@ -1,0 +1,189 @@
+package download_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/ludahomelab/hf-model-manager/internal/download"
+)
+
+func (b *browser) createKey(name, scope string, swaps bool) string {
+	b.t.Helper()
+	var k struct{ Key string }
+	b.call("keys", map[string]any{"Action": "create", "Scope": scope, "Name": name, "Swaps": swaps}, &k, 200)
+	if k.Key == "" {
+		b.t.Fatal("empty key")
+	}
+	return k.Key
+}
+
+func (b *browser) rest(key, path string, body any, status int, dst any, headers ...string) {
+	b.t.Helper()
+	method := "GET"
+	if body != nil {
+		method = "POST"
+	}
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequest(method, b.server.URL+"/api/v1/"+path, bytes.NewReader(raw))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for i := 0; i < len(headers); i += 2 {
+		if headers[i] == "Host" {
+			req.Host = headers[i+1]
+		} else {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+	}
+	res, err := b.server.Client().Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, err = io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != status || res.Header.Get("Content-Type") != "application/json" || res.Header.Get("Access-Control-Allow-Origin") != "" || !json.Valid(raw) || key != "" && bytes.Contains(raw, []byte(key)) {
+		b.t.Fatalf("%s returned %d, expected %d or invalid API response", path, res.StatusCode, status)
+	}
+	if status >= 400 {
+		var e struct {
+			Error struct{ Code, Message string }
+		}
+		if json.Unmarshal(raw, &e) != nil || e.Error.Code == "" || e.Error.Message == "" {
+			b.t.Fatal("missing API error")
+		}
+	}
+	if dst != nil && json.Unmarshal(raw, dst) != nil {
+		b.t.Fatal("unexpected response", path)
+	}
+}
+
+func TestKeyScopesAndRevocation(t *testing.T) {
+	data, root := t.TempDir(), t.TempDir()
+	rt := download.FixtureRuntime(t, data, root)
+	b := openUI(t, rt)
+	b.initialize()
+	read := b.createKey("reports", "read", false)
+	manage := b.createKey("Hermes", "manage", false)
+	b.call("keys", map[string]any{"Action": "create", "Name": "bad", "Scope": "read", "Swaps": true}, nil, 400)
+	b.rest("", "models", nil, 401, nil)
+	b.rest("unknown", "models", nil, 401, nil)
+	b.rest(read, "models", nil, 403, nil, "Host", "bad.example")
+	b.rest(read, "models", nil, 403, nil, "Origin", "https://other.example")
+	b.rest(read, "models", nil, 403, nil, "Cookie", "hfmm_session=anything")
+	for _, path := range []string{"models", "jobs", "updates", "verify"} {
+		b.rest(read, path, nil, 200, nil)
+	}
+	for _, path := range []string{"plans", "downloads", "jobs/control", "updates/check", "verify/start", "updates/stage", "updates/swap"} {
+		b.rest(read, path, struct{}{}, 403, nil)
+	}
+	b.rest(read, "search", nil, 403, nil)
+	b.rest(read, "analyze", nil, 403, nil)
+	b.rest(manage, "updates/swap", map[string]any{"ID": "ready", "ClientsClosed": true}, 403, nil)
+	b.rest(manage, "updates/check", struct{}{}, 415, nil, "Content-Type", "text/plain")
+	b.rest(manage, "analyze", nil, 400, nil)
+	b.rest(manage, "verify/start", json.RawMessage("null"), 400, nil)
+	b.rest(manage, "updates/check", map[string]bool{"extra": true}, 400, nil)
+	b.rest(manage, "verify/start", struct{}{}, 200, nil)
+	b.rest(manage, "models", struct{}{}, 405, nil)
+	for _, path := range []string{"restore", "confirm", "updates/discard", "settings", "keys", "token", "update", "swap", "repair"} {
+		b.rest(manage, path, struct{}{}, 404, nil)
+	}
+	// Credentials are shown only on creation. Revocation and usage survive restart.
+	rt.Close()
+	rt = download.FixtureRuntime(t, data, root)
+	b = openUI(t, rt)
+	res := b.request("/ui/settings", nil)
+	raw, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	var prefs struct{ Keys []download.APIKey }
+	if strings.Contains(string(raw), read) || strings.Contains(string(raw), manage) || json.Unmarshal(raw, &prefs) != nil || len(prefs.Keys) != 2 || prefs.Keys[0].LastUsed == nil || prefs.Keys[0].Name != "reports" {
+		t.Fatal("invalid key metadata")
+	}
+	b.call("keys", map[string]string{"Action": "revoke", "ID": prefs.Keys[0].ID}, nil, 200)
+	b.rest(read, "jobs", nil, 401, nil)
+	b.rest(manage, "jobs", nil, 200, nil)
+	rt.Close()
+	raw, _ = os.ReadFile(filepath.Join(data, "catalog.sqlite"))
+	if bytes.Contains(raw, []byte(read)) || bytes.Contains(raw, []byte(manage)) {
+		t.Fatal("raw key persisted")
+	}
+}
+
+func TestHermesWorkflow(t *testing.T) {
+	const updated = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	f := new(fixture)
+	var advance atomic.Bool
+	mockHub(t, func(w http.ResponseWriter, r *http.Request) {
+		if advance.Load() {
+			switch r.URL.Path {
+			case "/api/models/" + fixtureRepo + "/revision/main":
+				fmt.Fprintf(w, `{"sha":%q}`, updated)
+				return
+			case "/api/models/" + fixtureRepo + "/tree/" + updated:
+				json.NewEncoder(w).Encode([]any{treeFile(weight, []byte("new"))})
+				return
+			case "/" + fixtureRepo + "/resolve/" + updated + "/" + weight:
+				fmt.Fprint(w, "new")
+				return
+			}
+		}
+		f.serve(w, r)
+	})
+	root := t.TempDir()
+	b := openUI(t, download.FixtureRuntime(t, t.TempDir(), root))
+	b.initialize()
+	manage := b.createKey("Hermes", "manage", false)
+	swap := b.createKey("maintenance", "manage", true)
+	read := b.createKey("status", "read", false)
+	idle := func() {
+		res := b.request("/ui/events", nil)
+		defer res.Body.Close()
+		if _, err := io.Copy(io.Discard, res.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.rest(manage, "search?q=Orchid&format=gguf", nil, 200, nil)
+	var model modelResponse
+	b.rest(manage, "analyze?repo="+fixtureRepo, nil, 200, &model)
+	var plan, job struct{ ID string }
+	b.rest(manage, "plans", map[string]any{"ID": model.ID, "Choices": []string{weight}}, 200, &plan)
+	b.rest(read, "downloads", plan, 403, nil)
+	b.rest(manage, "downloads", plan, 200, &job)
+	b.rest(manage, "downloads", plan, 409, nil)
+	idle()
+	advance.Store(true)
+	b.rest(manage, "updates/check", struct{}{}, 200, nil)
+	var updates struct{ Models []download.UpdateRow }
+	b.rest(read, "updates", nil, 200, &updates)
+	if len(updates.Models) != 1 || updates.Models[0].Candidate == nil {
+		t.Fatal("missing candidate")
+	}
+	b.rest(manage, "updates/stage", map[string]string{"Folder": fixtureRepo, "Candidate": updates.Models[0].Candidate.ID}, 200, &job)
+	idle()
+	b.rest(read, "updates", nil, 200, &updates)
+	if updates.Models[0].State != download.Staged {
+		t.Fatal("not staged")
+	}
+	b.rest(manage, "jobs/control", map[string]string{"ID": job.ID, "Action": "cancel"}, 409, nil)
+	confirm := map[string]any{"ID": job.ID, "ClientsClosed": true}
+	b.rest(manage, "updates/swap", confirm, 403, nil)
+	b.rest(swap, "updates/swap", job, 400, nil)
+	b.rest(swap, "updates/discard", job, 404, nil)
+	b.rest(swap, "updates/swap", confirm, 200, nil)
+	b.rest(swap, "updates/swap", confirm, 409, nil)
+	if raw, err := os.ReadFile(filepath.Join(root, fixtureRepo, weight)); err != nil || string(raw) != "new" {
+		t.Fatal("confirmed swap failed")
+	}
+}

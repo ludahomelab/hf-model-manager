@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/sys/unix"
 )
@@ -13,6 +14,7 @@ import (
 // Runtime owns one appdata catalog and a replaceable, guarded library
 // session. A missing mount never causes creation of a fallback directory.
 type Runtime struct {
+	access       atomic.Pointer[Access]
 	mu           sync.Mutex
 	data, models string
 	options      Options
@@ -57,6 +59,15 @@ func (r *Runtime) Connect() error {
 			return err
 		}
 		c.notifications = newNotifier(c)
+		a, err := openAccess(c, r.options.Margin)
+		if err != nil {
+			c.notifications.close()
+			c.Close()
+			return err
+		}
+		r.access.Store(a)
+		r.options.Margin = a.Preferences().Margin
+		t.client = t.client.WithTransport(hubTransport{r, &t.budget})
 		c.notifications.start()
 		r.catalog, r.tracker = c, t
 		t.start()
@@ -82,7 +93,13 @@ func (r *Runtime) Connect() error {
 func (r *Runtime) start(l *Library) error {
 	n := r.catalog.notifications
 	l.onLost = func() { n.storage(true) }
-	q, err := NewQueue(l, r.catalog, r.options)
+	if err := r.catalog.separate(l.mount); err != nil {
+		l.Close()
+		return err
+	}
+	src := newSource(r.options.Token)
+	src.client.Transport = hubTransport{r, src.client.Transport}
+	q, err := newQueue(l, r.catalog, r.options, src)
 	if err != nil {
 		l.Close()
 		return err
@@ -114,6 +131,9 @@ func (r *Runtime) Close() error {
 		r.tracker.cancel()
 		<-r.tracker.done
 		r.tracker = nil
+		a := r.access.Swap(nil)
+		a.stop()
+		<-a.done
 		r.catalog.notifications.close()
 		err := r.catalog.Close()
 		r.catalog = nil

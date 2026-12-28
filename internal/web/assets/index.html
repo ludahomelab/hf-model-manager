@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-default="{{.Theme}}" data-locked="{{.Locked}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="csrf" content="{{.}}">
+  <meta name="csrf" content="{{.CSRF}}">
   <meta name="color-scheme" content="light dark">
   <script src="/theme.js"></script>
   <title>HF Model Manager</title>
@@ -20,10 +20,13 @@
       <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg>
       <select id="theme" aria-label="Theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select>
     </label>
+    {{if and .PasswordSet (not .Locked)}}<button type="button" class="button small" id="logout">Sign out</button>{{end}}
   </div></header>
-  <div class="warning"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 6v5c0 5 3 9 8.5 11 5.5-2 8.5-6 8.5-11V6L12 2ZM12 7v6m0 3v.2"/></svg>
-    <span><strong>Unprotected UI.</strong> Anyone on this network can manage your library. Use a trusted network only.</span>
+  {{if not .PasswordSet}}<div class="warning"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3.5 6v5c0 5 3 9 8.5 11 5.5-2 8.5-6 8.5-11V6L12 2ZM12 7v6m0 3v.2"/></svg>
+    <span><strong>Unprotected UI.</strong> Anyone on this network can manage your library. Use a trusted network and <a href="/settings">set a password</a>.</span>
   </div>
+  {{end}}
+  {{if .Reset}}<div class="warning">{{if not .PasswordSet}}Password reset. Set a new password in Settings. {{end}}Remove RESET_PASSWORD=1 from the Unraid template and restart the container.</div>{{end}}
   <div id="alerts" role="status"></div>
   <main id="main" class="wrap"><p role="status">Opening your library…</p></main>
   <noscript>Enable JavaScript to manage your models.</noscript>

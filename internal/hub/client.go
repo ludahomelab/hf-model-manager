@@ -2,6 +2,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -149,6 +150,15 @@ func (c *Client) get(ctx context.Context, route string, out any) (pageInfo, erro
 	if len(data) > maxMetadata {
 		return pageInfo{}, errors.New("Hub metadata too large")
 	}
+	// Reject accidentally reflected bearer values before exposing model
+	// metadata, cards or pagination cursors. Account has its own projection.
+	if route != "/api/whoami-v2" && res.Request != nil {
+		if token, ok := strings.CutPrefix(res.Request.Header.Get("Authorization"), "Bearer "); ok && token != "" {
+			if bytes.Contains(data, []byte(token)) || strings.Contains(strings.Join(res.Header.Values("Link"), ","), token) {
+				return pageInfo{}, errors.New("unsafe Hub metadata response")
+			}
+		}
+	}
 	if card, ok := out.(*string); ok {
 		*card = string(data)
 		return pageInfo{}, nil
@@ -200,6 +210,8 @@ func (c *Client) Search(ctx context.Context, query, format, cursor string) (Resu
 var repoID = regexp.MustCompile(`^[a-zA-Z0-9_][\w.-]*/[a-zA-Z0-9_][\w.-]*$`)
 var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var digest = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+func ValidRepo(name string) bool { return repoID.MatchString(name) }
 
 type Ref struct{ Name, Ref, TargetCommit string }
 type Refs struct {

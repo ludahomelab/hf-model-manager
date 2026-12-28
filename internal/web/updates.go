@@ -149,8 +149,12 @@ func (s *server) swap(r *http.Request) (any, error) {
 	if q != a.queue {
 		return nil, errExpired
 	}
+	s.invalidateSwaps()
+	return q.Swap(a.ids, a.reverse), nil
+}
+
+func (s *server) invalidateSwaps() {
 	s.swaps.mu.Lock()
 	s.swaps.entries = nil
 	s.swaps.mu.Unlock()
-	return q.Swap(a.ids, a.reverse), nil
 }
