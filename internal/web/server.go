@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,7 @@ type server struct {
 	analyses cache[hub.Analysis]
 	plans    cache[review]
 	swaps    cache[approval]
+	restores cache[restoreTicket]
 	swapMu   sync.Mutex
 }
 
@@ -89,15 +91,23 @@ func New(runtime *download.Runtime, allowedHosts string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	files := http.FileServerFS(static)
-	for _, name := range []string{"app.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+	for _, name := range []string{"app.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
 		mux.Handle("GET /"+name, files)
 	}
-	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates"} {
+	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates", "/recovery", "/restore", "/notifications"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_ = shell.Execute(w, s.csrf)
 		})
 	}
+	mux.HandleFunc("GET /ui/recovery", respond(s.recovery))
+	mux.HandleFunc("POST /ui/verify", respond(s.verify))
+	mux.HandleFunc("GET /ui/verification", s.verifyEvents)
+	mux.HandleFunc("POST /ui/repair", respond(s.repair))
+	mux.HandleFunc("GET /ui/restore", respond(s.restorePreview))
+	mux.HandleFunc("POST /ui/restore", respond(s.restore))
+	mux.HandleFunc("GET /ui/notifications", respond(s.notifications))
+	mux.HandleFunc("POST /ui/notifications", respond(s.notifications))
 	mux.HandleFunc("GET /ui/updates", respond(s.updates))
 	mux.HandleFunc("POST /ui/schedule", respond(s.schedule))
 	mux.HandleFunc("POST /ui/check", respond(s.check))
@@ -168,6 +178,10 @@ func problem(w http.ResponseWriter, status int, msg string) {
 func failure(w http.ResponseWriter, err error) {
 	var upstream *hub.HTTPError
 	switch {
+	case errors.Is(err, download.ErrDestination):
+		problem(w, 400, "Use an HTTPS server and a valid topic or webhook URL. Save before sending a test.")
+	case errors.Is(err, download.ErrDelivery):
+		problem(w, 502, "Delivery failed. Check the saved address, permissions and TLS certificate, then try again.")
 	case errors.Is(err, download.ErrStorage):
 		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
 	case errors.Is(err, download.ErrConflict):
@@ -243,6 +257,7 @@ func (s *server) library(*http.Request) (any, error) {
 		return nil, download.ErrStorage
 	}
 	models, err := c.Models()
+	models = slices.DeleteFunc(models, func(m download.Manifest) bool { return m.Library != info.LibraryID })
 	return struct {
 		Models []download.Manifest
 		Mount  download.Mount
@@ -465,11 +480,18 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		failure(w, err)
 		return
 	}
+	stream(w, r, func() (any, bool, <-chan struct{}) {
+		v, changed := observe(q)
+		return v, v.Active, changed
+	})
+}
+
+func stream(w http.ResponseWriter, r *http.Request, snapshot func() (any, bool, <-chan struct{})) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("X-Accel-Buffering", "no")
 	rc := http.NewResponseController(w)
 	for {
-		v, next := observe(q)
+		v, active, next := snapshot()
 		b, err := json.Marshal(v)
 		if err != nil {
 			return
@@ -479,7 +501,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = rc.SetWriteDeadline(time.Time{})
-		if !v.Active {
+		if !active {
 			return
 		}
 		// Coalesce notifications to at most four snapshots a second.

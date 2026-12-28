@@ -46,6 +46,8 @@ type Item struct {
 }
 
 type Job struct {
+	Repair              *RepairPlan  `json:",omitempty"`
+	Failures            int          `json:",omitempty"`
 	Base                *Manifest    `json:",omitempty"`
 	Journal             *SwapJournal `json:",omitempty"`
 	StagedAt            time.Time    `json:",omitzero"`

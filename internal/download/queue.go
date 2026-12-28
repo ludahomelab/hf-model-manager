@@ -58,6 +58,7 @@ type Queue struct {
 	lib         *Library
 	store       Store
 	catalog     *Catalog
+	Verify      *Verifier
 	margin      uint64
 	closed      bool
 	changed     chan struct{}
@@ -162,6 +163,8 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 		switch e.State {
 		case Queued, Transferring, WaitingRetry, Publishing, Canceling:
 			q.start(e)
+		case Swapping, Cleaning:
+			q.catalog.notifications.interrupted(e.Job)
 		}
 	}
 	opened = true
@@ -386,6 +389,9 @@ func (q *Queue) interrupt(id string, cause error) error {
 }
 
 func (q *Queue) Close() {
+	if q.Verify != nil {
+		q.Verify.close()
+	}
 	q.mu.Lock()
 	q.closed = true
 	q.notify()
@@ -510,6 +516,9 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 			e.StagedAt = time.Now()
 		}
 	}
+	if state == Failed || state == Recovery {
+		e.Failures++
+	}
 	if saveErr := q.transition(e, state, err); saveErr != nil {
 		if state == Complete || state == Recovery {
 			state = Recovery
@@ -521,6 +530,7 @@ func (q *Queue) run(ctx context.Context, e *entry) {
 		e.State = state
 		e.setProblem(saveErr)
 	}
+	q.catalog.notifications.job(e.Job)
 }
 
 // The budget limits scheduling, not the duration of a healthy transfer.
@@ -603,6 +613,9 @@ func (q *Queue) execute(ctx context.Context, e *entry) error {
 			if e.Base != nil {
 				job := e.Job
 				q.mu.Unlock()
+				if job.Repair != nil {
+					return q.lib.check()
+				}
 				return q.validateIndexes(job)
 			}
 			err = q.transition(e, Publishing, nil)

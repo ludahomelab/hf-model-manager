@@ -64,7 +64,7 @@ async function review(models,action,label) {
     h('h2',{id:'swapTitle'},label),
     h('div','notice','Unload or close the affected models in LM Studio, llama.cpp, Strata and MLX on every machine first. Stop automatic reloads and keep the models closed until maintenance finishes.'),
     h('div','affected',ticket.Models.map(m=>h('section',null,h('h3',null,m.Folder),
-      row(commit(m.Revision.SHA),'→',commit(m.Candidate.SHA)),
+      m.Repair?row(pill(m.Adopt?'Repair and adopt':'Repair','amber'),commit(m.Revision.SHA)):row(commit(m.Revision.SHA),'→',commit(m.Candidate.SHA)),
       m.Candidate.Changes?.length?diff(m.Candidate.Changes):null,muted('Library manifest · .hfmm.json')))),
     h('label','check',checked,'I confirm all clients have unloaded these models on every machine.'),
     h('div','controls',cancel,confirm))
@@ -106,7 +106,7 @@ function modelRow(m) {
       swap(m.Reversing?'Continue rollback':'Roll back','rollback','danger')
     }
   } else if (staged) {
-    swap('Swap staged','swap')
+    swap(m.Repair?'Swap repair':'Swap staged','swap')
     controls.append(button('Discard staged',()=>discard([m]),'button small danger'))
   } else if (m.State) controls.append(link('View download','/downloads','button small'))
   else if (!m.Fixed) {
@@ -117,7 +117,7 @@ function modelRow(m) {
   }
   const card=h('article','panel update'+(trouble?' inconsistent':''),
     h('div','between',row(badge(r.Repo.split('/')[0]),h('div','break',h('h3',null,r.Repo),
-      h('div','sub',icon('branch'),r.Ref,commit(r.SHA),c?.SHA&&['→',commit(c.SHA)]))),status))
+      h('div','sub',icon('branch'),r.Ref,commit(r.SHA),m.Repair?pill(m.Adopt?'Repair and adopt':'Repair','amber'):c?.SHA&&['→',commit(c.SHA)]))),status))
   if (trouble) card.append(h('div','message error',icon('info'),'Keep this model closed on every machine. Resolve maintenance before using it.'))
   if (c?.Problem) card.append(h('div','notice',c.Problem,technical(c.Detail)))
   if (c&&!c.Problem) {
@@ -130,7 +130,7 @@ function modelRow(m) {
     if (c.Outside?.length) card.append(h('details','outside',
       h('summary',null,icon('right'),count(c.Outside.length,'change')+' outside your selection · excluded'),diff(c.Outside)))
   }
-  if (staged) card.append(h('small',null,'Staged '+time(m.StagedAt)+' · Installed files remain in use until you swap.'))
+  if (staged) card.append(h('small',null,'Staged '+time(m.StagedAt)+(m.Repair?' · Keep this model closed until the repair finishes.':' · Installed files remain in use until you swap.')))
   if (controls.childElementCount) card.append(controls)
   return card
 }

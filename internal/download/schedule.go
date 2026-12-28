@@ -176,7 +176,9 @@ func (t *Tracker) Configure(cfg Schedule) error {
 		s.ResumeFrom = ""
 	}
 	s.Schedule = cfg
-	return t.save(s)
+	err = t.save(s)
+	t.catalog.notifications.reschedule()
+	return err
 }
 
 func (t *Tracker) Check(ctx context.Context) error { return t.check(ctx, false) }

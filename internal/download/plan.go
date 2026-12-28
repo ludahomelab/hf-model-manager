@@ -77,8 +77,8 @@ func (q *Queue) prepare(s hub.Selection) (Job, error) {
 		return Job{}, err
 	}
 	for i, it := range items {
-		if _, installed := prior[it.File.Path]; installed && old.Library == q.lib.id {
-			err = q.lib.verifyFile(it, shared[it.File.Path])
+		if _, installed := prior[it.File.Path]; installed {
+			err = q.lib.verifyFile(it, shared[it.File.Path] || old.Library != q.lib.id)
 			if err == nil {
 				items[i].Reused = true
 				items[i].RetainedOnly = !shared[it.File.Path]

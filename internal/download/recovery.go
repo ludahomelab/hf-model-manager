@@ -1,11 +1,13 @@
 package download
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 
+	"github.com/ludahomelab/hf-model-manager/internal/hub"
 	"golang.org/x/sys/unix"
 )
 
@@ -38,14 +40,20 @@ func (c *Catalog) replace(root string, confirmed Mount, previousID string, probe
 		if err != nil {
 			return err
 		}
+		// The recorded install rows remain the restore source. A candidate
+		// or verification result describes only the lost copy.
+		if _, err = tx.Exec("DELETE FROM verification; DELETE FROM candidates"); err != nil {
+			return err
+		}
 		return savePairing(tx, id, confirmed)
 	})
 	return id, err
 }
 
 type SkippedModel struct {
-	Folder string
-	Reason string
+	Folder     string
+	Reason     string
+	Repairable bool
 }
 
 type RebuildReport struct {
@@ -96,7 +104,20 @@ func (c *Catalog) rebuild(lib *Library, verifyHashes bool) (RebuildReport, error
 				if errors.Is(err, ErrStorage) {
 					return err
 				}
-				report.Skipped = append(report.Skipped, SkippedModel{Folder: folder, Reason: err.Error()})
+				// Preserve the original bytes only for a validated folder
+				// mapping. Invalid, foreign or colliding manifests stay blocked.
+				var raw []byte
+				if !seen[key] {
+					if b, readErr := readDocument(dir, manifestName); readErr == nil {
+						if doc, decodeErr := decodeManifest(b, folder); decodeErr == nil && doc.Library == lib.id {
+							raw = b
+						}
+					}
+				}
+				if _, dbErr := tx.Exec("INSERT OR REPLACE INTO skipped VALUES(?,?,?,?)", folder, lib.id, err.Error(), raw); dbErr != nil {
+					return dbErr
+				}
+				report.Skipped = append(report.Skipped, SkippedModel{Folder: folder, Reason: err.Error(), Repairable: len(raw) > 0})
 				return nil
 			}
 			if m == nil {
@@ -198,4 +219,82 @@ func eachDirectory(dir *os.File, visit func(string, *os.File) error) error {
 		}
 	}
 	return nil
+}
+
+// RestoreEntry contains only catalog picks and the reviewed local mappings.
+// Never resolve the mutable ref when checking availability or enqueuing.
+type RestoreEntry struct {
+	Manifest
+	Items   []Item
+	Bytes   uint64
+	Problem string
+}
+type RestorePreview struct {
+	Entries                     []RestoreEntry
+	Available, Reserved, Margin uint64
+}
+
+func (q *Queue) RestorePreview(ctx context.Context, client *hub.Client) (RestorePreview, error) {
+	var preview RestorePreview
+	models, err := q.catalog.Models()
+	if err != nil {
+		return preview, err
+	}
+	limited := false
+	for _, m := range models {
+		if m.Library == q.lib.id {
+			continue
+		}
+		row := RestoreEntry{Manifest: m}
+		selection := m.selection()
+		space, err := q.Preflight(selection)
+		row.Bytes, row.Items = space.Remaining, space.Items
+		switch {
+		case err != nil && !errors.Is(err, unix.ENOSPC):
+			row.Problem = "Check this folder for conflicts or an existing download, then preview again."
+		case limited:
+			row.Problem = "Hugging Face is limiting requests. Preview again later."
+		default:
+			r, err := client.Resolve(ctx, m.Revision.Repo, m.Revision.SHA)
+			if ctx.Err() != nil {
+				return preview, ctx.Err()
+			}
+			var status *hub.HTTPError
+			switch {
+			case errors.As(err, &status) && (status.Status == 404 || status.Status == 410):
+				row.Problem = "The recorded commit is no longer available on the Hub. Check the repository or recover a backup."
+			case status != nil && (status.Status == 401 || status.Status == 403):
+				row.Problem = "Access denied. Check repository permissions before retrying."
+			case status != nil && status.Status == 429:
+				limited = true
+				row.Problem = "Hugging Face is limiting requests. Preview again later."
+			case err != nil || r.SHA != m.Revision.SHA || r.Repo != m.Revision.Repo:
+				row.Problem = "Could not confirm the recorded commit. Check the repository and try again."
+			}
+		}
+		preview.Entries = append(preview.Entries, row)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return preview, ErrState
+	}
+	space, err := q.space(&entry{})
+	if err != nil && !errors.Is(err, unix.ENOSPC) {
+		return preview, err
+	}
+	preview.Available, preview.Reserved, preview.Margin = space.Available, space.Reserved, space.Margin
+	return preview, nil
+}
+
+func (q *Queue) Restore(row RestoreEntry) (string, error) {
+	if row.Problem != "" || row.Library == q.lib.id {
+		return "", ErrState
+	}
+	current, err := q.catalog.Installed(row.Folder)
+	raw, encErr := row.Manifest.encode()
+	if err != nil || encErr != nil || !matchesManifest(raw, current) {
+		return "", ErrState
+	}
+	return q.EnqueueReviewed(row.selection(), row.Items)
 }

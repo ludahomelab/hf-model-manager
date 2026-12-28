@@ -68,6 +68,7 @@ type UpdateRow struct {
 	Folder                   string
 	Revision                 hub.Revision
 	Pinned, Fixed, Reversing bool
+	Repair, Adopt            bool
 	Ignored, JobID           string
 	State                    State
 	StagedAt                 time.Time
@@ -89,6 +90,12 @@ func (q *Queue) Updates() ([]UpdateRow, error) {
 		}
 	}
 	q.mu.Unlock()
+	// A skipped adoption is absent from installed models until the swap commits.
+	for _, j := range active {
+		if j.Repair != nil && j.Repair.Adopt && !(j.State == Cleaning && !j.Journal.Reverse) {
+			models = append(models, TrackedModel{Installed: *j.Base})
+		}
+	}
 	var rows []UpdateRow
 	for _, v := range models {
 		m := v.Installed
@@ -102,7 +109,22 @@ func (q *Queue) Updates() ([]UpdateRow, error) {
 				if v.Candidate != nil && v.Candidate.SHA == c.SHA {
 					c.Outside = v.Candidate.Outside
 				}
-				c.Changes, c.Bytes, c.Delta = changes(*j.Base, j.manifest().selection())
+				if j.Repair != nil {
+					r.Repair, r.Adopt = true, j.Repair.Adopt
+					for _, it := range j.Items {
+						if d, bad := j.damage(it.File.Path); bad {
+							kind := "Changed"
+							if d.Kind == missingFile {
+								kind = "New"
+							}
+							c.Changes = append(c.Changes, Change{it.File.Path, kind, d.Actual.Size, it.File.Size})
+							c.Bytes += it.File.Size
+							c.Delta += it.File.Size - d.Actual.Size
+						}
+					}
+				} else {
+					c.Changes, c.Bytes, c.Delta = changes(*j.Base, j.manifest().selection())
+				}
 				r.Candidate = c
 			}
 		}

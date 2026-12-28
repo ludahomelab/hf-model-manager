@@ -1,8 +1,17 @@
 # HF Model Manager • handoff
 
-**Milestone 6 ready for review.** Based on merged main 7a64503. Updates now has scheduled and manual checks, branch policies, exact selection diffs, changed-only staging, a staged byte total, reminders and confirmed swaps with recovery. The top bar offers Auto, Light and Dark on every page. The unprotected interface still defaults to port 18473. Keep it on a trusted network.
+**Milestone 7 ready for review.** Based on merged main 9521648. Open Recovery for exact restores, scheduled verification, repair, adoption of skipped models and notification settings. Use Updates to approve staged repairs. The interface on port 18473 remains unprotected. Keep it on a trusted network and protect connections carrying secrets.
 
-**Next task only is milestone 7.** Add restore from the catalog to the UI, scheduled verification, targeted repair and notifications. Keep repairs behind the same client shutdown confirmation. General settings, authentication, token entry and the Hermes API remain milestone 8. No blocking questions.
+**Next task only is milestone 8.** General settings, Hub credentials, optional authentication, Hermes REST and API.md. Connect rejected Hub tokens to the notification hook using an opaque credential generation. No blocking questions.
+
+## Milestone 7 checks and findings
+
+- Go 1.26.12 from ~/.local/bin on Linux amd64. Passed fresh `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, a CGO-disabled binary build, module verification, all JavaScript syntax checks and whitespace checks. 107 top-level tests. Combined repository statement coverage was 82.5%. Ran `go run ./cmd/hf-model-manager` on loopback with disposable directories. The new pages and asset served under CSP, an untrusted Host received 403 and ordinary directories stayed empty after a 503 storage response.
+- Simulated pool loss with a real SQLite catalog and test-only mount descriptions. A file added after the replacement preview blocked initialization. The restore flow requested full SHAs only, left unavailable commits disabled, queued just the chosen subset and rejected a reused approval. Checked live verification status over SSE.
+- Verification found a flipped byte, a truncated file and a missing file. Both ordinary repair and Repair / adopt fetched only those three files. Injected an error after promotion, reopened the queue, rolled back to the damaged originals and completed the repair without another transfer. A replaced file was protected both before staging and before swap. Adoption of an already corrected folder made zero requests. Tested a missed schedule, busy-folder exclusion, throttling, pause, resume and cancellation without a partial report.
+- Exercised notification deduplication across restarts, storage loss and recovery, staged reminders, download failure and recovery, verification faults and the future token rejection hook. The initial live error handler missed abrupt termination during a swap. Startup now detects a surviving journal and deduplicates its alert across reopens. Tests for both paths passed three consecutive race runs. A stalled webhook did not prevent download completion. Persistent failure triggered two retries and a counted drop. Tested both queue bounds, ntfy body and bearer header, credential isolation, private file permissions, blocked redirects and write-only settings.
+- Chromium with Playwright exercised replacement, restore selection, scheduling, pause and resume, both confirmed repair flows and Send test. Captured [nine Light and Dark pairs](docs/review/milestone-7) including a 390 px mobile layout. No browser errors, external requests, horizontal overflow or requests during a two-second idle observation. The initial integration pass caught an unregistered script route, now covered by the asset checks.
+- Checked the [ntfy publishing documentation](https://docs.ntfy.sh/publish/) for HTTPS POST and bearer authentication. Hub and notification endpoints were mocked. No public payload transfers, real alerts, blocked required domains or unresolved test failures. Verify real btrfs and SMB behavior, suitable read limits under client load, physical pool loss, power interruption and live endpoint delivery on the target hardware.
 
 ## Milestone 6 checks and findings
 
@@ -61,6 +70,12 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 **Approved and deferred until after milestone 10.** Parallel ranges will be opt-in and off by default. Measure single-stream speed on the Unraid node first. The 4.08× cloud speedup was a single proxy-mediated comparison. Out-of-order writes may fragment extents and reduce btrfs compression. Safe resume needs durable per-range state and ordered verification. The benchmark was separate from the app. Production still uses one stream per file.
 
 ## Decision log
+
+- Require explicit confirmation of an empty replacement mount to avoid treating a missing marker in a populated library as pool loss. Keep prior installs as pending restores so they can be restored in batches. Always use the recorded commit and exact file selection.
+- Keep verification off by default. Start at 32 MiB/s with one paced reader and an editable weekly 02:00 server-time schedule to limit contention with SMB clients. Skip busy models and retain the last complete per-model result in SQLite schema v4.
+- Reuse the confirmed update swap and journal. Capture the actual damaged bytes by digest, size and file identity for safe rollback. Save validated, skipped manifests separately so recovery can adopt verified matches without publishing an incomplete model.
+- Keep ntfy and webhook settings in a private mode 0600 file outside SQLite so catalog backups omit destination secrets. Require HTTPS with no redirects. Full appdata backups contain the readable settings. Storage alerts need readable appdata.
+- Use a nonblocking 128-event buffer, a 128-delivery SQLite outbox, persistent occurrence keys and three attempts per delivery. Slow endpoints cannot hold a job or a database connection. Abrupt loss before persistence can lose an alert. Receivers can deduplicate retries after a lost acknowledgement by the stable event ID.
 
 - Keep the schedule off by default to avoid unsolicited Hub requests. Use a sleeping timer, calendar days in server time and one catch-up after startup. Persist the cooldown and next folder so rate limits do not repeatedly restart the batch.
 - Use SQLite schema v3 for the schedule and candidate plans, separate from installed manifests. Compare pinned API trees using saved choices and exact picks. Defer index content checks to staging to keep checks independent of the share and Hub payloads.
@@ -136,7 +151,6 @@ Milestone 1 checked 28 research links successfully (GitHub source files via raw 
 
 ## Remaining sequence and acceptance checks
 
-7. Restore UI using the catalog APIs, scheduled verify, repair and notifications.
 8. Settings, auth, Hermes REST and API.md.
 9. Dockerfile, Unraid template, GHCR workflow and GUI/client README including private pulls.
 10. Audit all host and feature requirements, full tests, CPU/RAM measurements and numbered TEST-CHECKLIST.md with exact expected results for Unraid install, Mac/Windows SMB, LM Studio, open clients, power cuts, restoration and image build.

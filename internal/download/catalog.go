@@ -19,10 +19,11 @@ const catalogName = "catalog.sqlite"
 // Catalog owns the instance lock and a single SQLite connection. Close the
 // queue before closing it. RestorePlan and Backup need no mounted library.
 type Catalog struct {
-	session sync.Mutex // one queue or offline recovery operation
-	dir     *os.File
-	mount   Mount
-	db      *sql.DB
+	notifications *Notifier
+	session       sync.Mutex // one queue or offline recovery operation
+	dir           *os.File
+	mount         Mount
+	db            *sql.DB
 }
 
 var _ Store = (*Catalog)(nil)
@@ -276,6 +277,12 @@ func (c *Catalog) Load() ([]Job, error) {
 }
 
 func install(tx *sql.Tx, m Manifest) error {
+	if _, err := tx.Exec("DELETE FROM verification WHERE folder_key=?", folded(m.Folder)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM skipped WHERE folder=?", m.Folder); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("DELETE FROM candidates WHERE folder_key=?", folded(m.Folder)); err != nil {
 		return err
 	}

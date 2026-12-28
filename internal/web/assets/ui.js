@@ -11,6 +11,8 @@ export function h(tag, attrs, ...children) {
 }
 
 const icons = {
+  recovery:'M4 5l8-3 8 3v6q0 7-8 11-8-4-8-11zM8 12l3 3 5-6',
+  bell:'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 21h4',
   search: 'M20.5 20.5 16 16 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
   updates:'M3 10a9 9 0 0 1 15-5l3 3m0-6v6h-6M21 14a9 9 0 0 1-15 5l-3-3m0 6v-6h6',
   downloads: 'M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4',

@@ -25,7 +25,7 @@ func (it Item) partPath() string {
 
 func validateUpdate(j Job) error {
 	if j.Base == nil {
-		if protected(j.State) || j.Journal != nil {
+		if j.Repair != nil || protected(j.State) || j.Journal != nil {
 			return ErrState
 		}
 		return nil
@@ -44,12 +44,33 @@ func validateUpdate(j Job) error {
 	if err != nil || m.Library != j.Library || m.Revision.Ref != j.Revision.Ref || m.Revision.Repo != j.Revision.Repo {
 		return ErrConflict
 	}
+	if j.Repair != nil {
+		target := j.manifest()
+		if !matchesManifest(raw, &target) || len(j.Repair.Bad) == 0 || !isHash(j.Repair.OriginalManifest.Hash, 64) || j.Repair.OriginalManifest.Algorithm != "sha256" {
+			return ErrConflict
+		}
+	}
 	old := fileMap(m.selection().Files)
+	if j.Repair != nil {
+		for name, d := range j.Repair.Bad {
+			expected, exists := old[name]
+			if !exists || d.Path != name {
+				return ErrConflict
+			}
+			if d.Kind == missingFile {
+				continue
+			}
+			if d.Owner.Inode == 0 || d.Actual.Path != name || d.Actual.Size < 0 || d.Actual.Algorithm != expected.Algorithm || !isHash(d.Actual.Hash, len(expected.Hash)) || d.Actual == expected {
+				return ErrConflict
+			}
+		}
+	}
 	for _, it := range j.Items {
 		if it.RootPart && (it.Reused || path.Dir(it.partPath()) != m.Folder || path.Dir(it.Destination) == m.Folder) {
 			return ErrState
 		}
-		if it.Reused != (old[it.File.Path] == it.File) || it.Published {
+		_, bad := j.damage(it.File.Path)
+		if it.Reused != (!bad && old[it.File.Path] == it.File) || it.Published {
 			return ErrConflict
 		}
 		if protected(j.State) && !it.Reused && (it.Offset != it.File.Size || it.Owner.Inode == 0) {

@@ -429,3 +429,43 @@ dialog .check {margin:22px 0}
   nav a {font-size:12px;gap:3px;padding:0}
   nav .pill {padding:2px 5px}
 }
+
+/* Recovery and delivery settings */
+.recoveryHead,.recoveryCard {padding:21px 24px;margin-top:15px;overflow-wrap:anywhere}
+.recoveryHead .between,.recoveryCard .between {flex-wrap:wrap;gap:12px}
+.recoveryCard>.check,.recoveryHead p {margin:4px 0}
+.recoveryCard .avatar {flex:none}
+.recoveryCard .row {flex-wrap:nowrap}
+.recoveryCard small,.recoveryCard .textlink {display:block;margin-top:13px}
+.health {display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin:16px 0;padding:17px 20px;border-radius:11px;background:var(--subtle)}
+.health strong {display:block;font-size:23px;letter-spacing:-.5px}
+.health .muted {font-size:13px}
+.scheduleHint {font-size:13px;margin:0 20px 18px}
+.faults {margin-top:14px}
+.faults>div {border-top:1px solid var(--separator);padding:9px 0;font-size:14px}
+.repairActions {margin-top:14px;font-size:13px}
+.restoreSize {margin-left:auto;flex:none}
+.notificationGrid {display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.notificationGrid .check:first-child {font-size:17px;font-weight:650}
+.notifyField {display:block;margin:17px 0;font-size:14px;font-weight:550}
+.notifyField input {display:block;margin-top:6px;width:100%;background:var(--subtle);border-radius:8px;border:1px solid var(--control-edge);padding:11px;font-weight:400}
+.notifyField input::placeholder {color:var(--muted)}
+@media(min-width:851px) and (max-width:1160px){
+  .top {gap:14px}
+  nav {gap:12px}
+  #storage {display:none}
+  .theme {margin-left:auto}
+  nav a {font-size:13px;padding:0}
+}
+@media(max-width:850px){
+  .recoveryHead,.recoveryCard {padding:16px}
+  .recoveryHead .controls {margin-left:0}
+  .health {grid-template-columns:1fr 1fr;padding:12px;gap:10px}
+  .health strong {font-size:21px}
+  .notificationGrid {grid-template-columns:1fr;gap:0}
+  .recoveryCard .check {flex-wrap:wrap}
+  .recoveryCard .check .break {flex:1;min-width:155px}
+  .recoveryCard .row {flex-wrap:wrap}
+  .actions {flex-wrap:wrap}
+}
+@media(max-width:360px){nav a {font-size:11px}}
