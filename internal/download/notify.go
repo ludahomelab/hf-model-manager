@@ -12,9 +12,11 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -33,6 +35,7 @@ type Destinations struct {
 }
 type NotifyStatus struct {
 	Ntfy, Webhook, HasToken bool
+	NtfyHTTP, WebhookHTTP   bool
 	Dropped                 uint64
 }
 type Event struct {
@@ -52,6 +55,7 @@ type Notifier struct {
 	config       atomic.Pointer[Destinations]
 	save         sync.Mutex
 	client       http.Client
+	lanClient    http.Client
 	inbox        chan occurrence
 	wake, remind chan struct{}
 	dropped      atomic.Uint64
@@ -65,9 +69,54 @@ var topicName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 var ErrDestination = errors.New("invalid notification destination")
 var ErrDelivery = errors.New("notification delivery failed")
 
-// Dial only checked addresses, preserving TLS verification of the original
-// hostname. Self-hosted HTTPS on private LAN addresses is supported.
-func notificationDial(ctx context.Context, network, addr string) (net.Conn, error) {
+// HTTP is limited both by the configured host and by the address actually
+// dialed. A LAN suffix alone cannot authorize a public DNS answer.
+var lanName = regexp.MustCompile(`(?i)^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+(local|lan|home\.arpa)$`)
+var interfaceName = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,15}$`)
+
+func notificationIP(ip netip.Addr, lanOnly bool) bool {
+	if !lanOnly {
+		return ip.Zone() == "" && ip.Unmap().IsGlobalUnicast()
+	}
+	// A scoped IPv6 link-local literal may need an outgoing interface.
+	if zone := ip.Zone(); zone != "" {
+		return ip.IsLinkLocalUnicast() && interfaceName.MatchString(zone)
+	}
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func validURL(raw string, origin bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 4096 || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return false
+	}
+	if origin && (u.Path != "" || u.RawQuery != "" || u.ForceQuery) {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return false
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	host := u.Hostname()
+	bracketed := strings.HasPrefix(u.Host, "[")
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return bracketed == ip.Is6() && notificationIP(ip, u.Scheme == "http")
+	}
+	if bracketed || strings.ContainsAny(host, ":%") {
+		return false
+	}
+	host = strings.TrimSuffix(host, ".")
+	return u.Scheme == "https" || len(host) <= 253 && lanName.MatchString(host)
+}
+
+func notificationDial(ctx context.Context, network, addr string, lanOnly bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, ErrDestination
@@ -76,13 +125,12 @@ func notificationDial(ctx context.Context, network, addr string) (net.Conn, erro
 	if err != nil {
 		return nil, ErrDestination
 	}
-	for _, a := range ips {
-		ip := a.Unmap()
-		if !ip.IsGlobalUnicast() || ip.Zone() != "" {
+	for _, ip := range ips {
+		if !notificationIP(ip, lanOnly) {
 			continue
 		}
 		var d net.Dialer
-		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		conn, err := d.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 		if err == nil {
 			return conn, nil
 		}
@@ -90,15 +138,20 @@ func notificationDial(ctx context.Context, network, addr string) (net.Conn, erro
 	return nil, ErrDestination
 }
 
-func validURL(raw string, origin bool) bool {
-	u, err := url.Parse(raw)
-	if err != nil || len(raw) > 4096 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.Contains(u.Host, "%") {
-		return false
+// Separate transports keep the HTTP address policy independent of port
+// numbers and preserve normal certificate checks for HTTPS.
+func notificationClient(lanOnly bool) http.Client {
+	return http.Client{
+		Timeout:       8 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return notificationDial(ctx, network, addr, lanOnly)
+			},
+			IdleConnTimeout: 30 * time.Second,
+			MaxIdleConns:    2,
+		},
 	}
-	if a := net.ParseIP(u.Hostname()); a != nil && !a.IsGlobalUnicast() {
-		return false
-	}
-	return !origin || u.Path == "" && u.RawQuery == "" && !u.ForceQuery
 }
 
 func (d Destinations) valid() bool {
@@ -107,8 +160,8 @@ func (d Destinations) valid() bool {
 
 func newNotifier(c *Catalog) *Notifier {
 	n := &Notifier{c: c, inbox: make(chan occurrence, maxPending), wake: make(chan struct{}, 1), remind: make(chan struct{}, 1), retry: 5 * time.Second}
-	n.client = http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{DialContext: notificationDial, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 2}}
+	n.client = notificationClient(false)
+	n.lanClient = notificationClient(true)
 	n.config.Store(&Destinations{})
 	n.ctx, n.stop = context.WithCancel(context.Background())
 	return n
@@ -137,11 +190,18 @@ func (n *Notifier) close() {
 	n.stop()
 	n.wg.Wait()
 	n.client.CloseIdleConnections()
+	n.lanClient.CloseIdleConnections()
 }
 
 func (n *Notifier) Status() NotifyStatus {
 	d := n.config.Load()
-	return NotifyStatus{d.Ntfy, d.Webhook, d.Token != "", n.dropped.Load()}
+	ntfyScheme, _, _ := strings.Cut(d.Server, ":")
+	webhookScheme, _, _ := strings.Cut(d.URL, ":")
+	return NotifyStatus{
+		Ntfy: d.Ntfy, Webhook: d.Webhook, HasToken: d.Token != "", Dropped: n.dropped.Load(),
+		NtfyHTTP:    strings.EqualFold(ntfyScheme, "http"),
+		WebhookHTTP: strings.EqualFold(webhookScheme, "http"),
+	}
 }
 
 func (n *Notifier) Configure(d Destinations, clearToken bool) error {
@@ -258,7 +318,11 @@ func (n *Notifier) send(ctx context.Context, d *Destinations, channel string, e 
 	} else {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := n.client.Do(req)
+	client := &n.client
+	if req.URL.Scheme == "http" {
+		client = &n.lanClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}

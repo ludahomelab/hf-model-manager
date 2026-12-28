@@ -179,9 +179,9 @@ func failure(w http.ResponseWriter, err error) {
 	var upstream *hub.HTTPError
 	switch {
 	case errors.Is(err, download.ErrDestination):
-		problem(w, 400, "Use an HTTPS server and a valid topic or webhook URL. Save before sending a test.")
+		problem(w, 400, "Check the server, topic and webhook URL. Use HTTPS for public destinations. HTTP requires a private or link-local IP address or a name ending in .local, .lan or .home.arpa.")
 	case errors.Is(err, download.ErrDelivery):
-		problem(w, 502, "Delivery failed. Check the saved address, permissions and TLS certificate, then try again.")
+		problem(w, 502, "Delivery failed. Check the address and permissions. For HTTP, make sure the name resolves to a LAN address. For HTTPS, check the certificate. Then try again.")
 	case errors.Is(err, download.ErrStorage):
 		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
 	case errors.Is(err, download.ErrConflict):

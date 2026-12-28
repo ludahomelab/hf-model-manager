@@ -176,6 +176,18 @@ export async function notifications(message=''){
     const input=h('input',{type:secret?'password':'text',autocomplete:'off',spellcheck:'false',placeholder})
     return {input,label:h('label','notifyField',label,input)}
   }
+  function httpWarning(option,field,saved,text){
+    const warning=h('div',{class:'notice',role:'alert'},text)
+    function update(){
+      const value=field.input.value.trim()
+      const http=value?value.toLowerCase().startsWith('http://'):saved
+      warning.hidden=!option.input.checked||!http
+    }
+    option.input.addEventListener('change',update)
+    field.input.addEventListener('input',update)
+    update()
+    return warning
+  }
   const ntfy=option('Send to ntfy',d.Ntfy)
   const webhook=option('Send a JSON webhook',d.Webhook)
   const server=field('Server URL',d.Ntfy?'Saved server':'https://ntfy.sh')
@@ -194,13 +206,22 @@ export async function notifications(message=''){
     await notifications('Test delivered to all saved destinations.')
   })
   test.disabled=!d.Webhook&&!d.Ntfy
+  // A test uses the saved scheme, which may differ from the edited URL.
+  for(const field of [ntfy,webhook,server,topic,token,clear,url]){
+    field.input.addEventListener('input',()=>{test.disabled=true})
+  }
   main.replaceChildren(back(),heading('Notifications','Get alerts for updates, downloads, verification failures, staged reminders, interrupted swaps and missing storage.'),
-    h('div','notice','Use a trusted network and HTTPS for secrets. Saved values stay hidden. Leave fields blank to keep them. Disabling a destination removes its settings.'),
+    h('p',null,'Public destinations require HTTPS. HTTP is available for private and link-local IP addresses and names ending in .local, .lan or .home.arpa.'),
     h('div','notificationGrid',
-      h('section','panel recoveryCard',ntfy.label,server.label,topic.label,token.label,d.HasToken&&clear.label,
+      h('section','panel recoveryCard',ntfy.label,server.label,
+        httpWarning(ntfy,server,d.NtfyHTTP,'HTTP sends your ntfy access token unencrypted over the LAN. Use HTTPS to protect it.'),
+        topic.label,token.label,d.HasToken&&clear.label,
         h('small',null,'When changing destinations, enter both server and topic. Re-enter the token if required.')),
-      h('section','panel recoveryCard',webhook.label,url.label,h('small',null,'Use an HTTPS endpoint that accepts JSON by POST. Redirects are blocked. The ntfy token is never sent here.'),
+      h('section','panel recoveryCard',webhook.label,url.label,
+        httpWarning(webhook,url,d.WebhookHTTP,'HTTP sends the webhook path and message unencrypted over the LAN. Use HTTPS to protect them.'),
+        h('small',null,'Choose a URL that accepts JSON by POST. Redirects are blocked. The ntfy token is never sent here.'),
         h('div','inset',line('Dropped since startup',d.Dropped),h('small',null,'Delivery retries run in the background. Downloads continue if an endpoint is down.')))),
+    h('p',null,'Saved values stay hidden. Leave fields blank to keep them. Disabling a destination removes its settings.'),
     h('div','actions',save,test),h('p',null,'Send test uses saved settings. Save changes first.'))
   if(message)main.append(notice(message))
 }

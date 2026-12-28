@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -317,5 +319,113 @@ func TestDownloadFailureAndRecoveryNotify(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatal("missing", typ)
 		}
+	}
+}
+
+func TestNotificationURLPolicy(t *testing.T) {
+	for _, host := range []string{
+		"10.0.0.5:8080", "172.16.0.1", "172.31.255.254", "192.168.1.50", "169.254.12.4",
+		"[fc00::1]", "[fd12:3456::4]:8080", "[fe80::b]", "[fe80::1%25eth0]:8080",
+		"alerts.local", "server.LaN:8081", "notify.nas.home.arpa", "ntfy.LOCAL.",
+	} {
+		for _, origin := range []bool{true, false} {
+			if !validURL("http://"+host, origin) {
+				t.Errorf("rejected LAN HTTP host %s (origin=%t)", host, origin)
+			}
+		}
+	}
+	for _, host := range []string{
+		"example.org", "ntfy.sh:80", "alerts.local.example", "notlocal", "host.home.arpa.example",
+		"8.8.8.8", "172.15.255.255", "172.32.0.1", "100.64.1.1", "[2001:db8::1]",
+	} {
+		if validURL("http://"+host, false) || !validURL("https://"+host, false) {
+			t.Errorf("expected HTTPS only for %s", host)
+		}
+	}
+	for _, raw := range []string{
+		"http://127.0.0.1", "http://[::1]", "http://0.0.0.0", "http://224.0.0.1", "http://[ff02::1]",
+		"http://[::ffff:8.8.8.8]", "http://localhost", "http://.lan", "http://bad..local", "http://alert.local:0",
+		"http://example.org/?target=alerts.lan", "http://user@alerts.local", "http://alerts.local#secret",
+		"ftp://ntfy.lan", "http://[fd00::1%25eth0]",
+	} {
+		if validURL(raw, false) {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	if validURL("http://alerts.local/topic", true) || validURL("http://alerts.local?key=1", true) {
+		t.Fatal("ntfy server must be an origin")
+	}
+}
+
+// Exercise the post-lookup check separately from the URL allowlist. A LAN
+// hostname can resolve to several addresses, including a public address.
+func TestNotificationHTTPAddressPolicy(t *testing.T) {
+	for address, allowed := range map[string]bool{
+		"10.10.1.2": true, "172.31.255.1": true, "192.168.0.50": true, "::ffff:192.168.1.2": true,
+		"169.254.50.1": true, "fd00::1": true, "fe80::1%eth0": true,
+		"1.1.1.1": false, "::ffff:8.8.8.8": false, "2001:db8::1": false, "127.0.0.1": false,
+		"::1": false, "0.0.0.0": false, "224.0.0.1": false, "ff02::1": false,
+	} {
+		if notificationIP(netip.MustParseAddr(address), true) != allowed {
+			t.Errorf("unexpected HTTP decision for %s", address)
+		}
+	}
+}
+
+func TestLANNotificationDelivery(t *testing.T) {
+	c := newStore(t, t.TempDir())
+	var posts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.Method != "POST" {
+			t.Error("invalid request")
+		}
+		switch r.Host {
+		case "alerts.home.arpa:8080":
+			if r.URL.Path != "/mymodels" || string(body) != "Test from HF Model Manager." || r.Header.Get("Authorization") != "Bearer test-key" {
+				t.Error("unexpected ntfy message or bearer header")
+			}
+		case "192.168.10.25":
+			if r.URL.Path != "/events" || !json.Valid(body) || r.Header.Get("Authorization") != "" {
+				t.Error("unexpected webhook or leaked bearer header")
+			}
+		default:
+			t.Error("unexpected host")
+		}
+		posts.Add(1)
+	}))
+	defer server.Close()
+	n := newNotifier(c)
+	defer n.close()
+	// Route both test addresses to the local fixture. No LAN traffic.
+	n.lanClient.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	d := Destinations{Ntfy: true, Server: "http://alerts.home.arpa:8080", Topic: "mymodels", Token: "test-key", Webhook: true, URL: "http://192.168.10.25/events"}
+	if err := n.Configure(d, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := n.Test(t.Context()); err != nil || posts.Load() != 2 {
+		t.Fatal(err, posts.Load())
+	}
+	if s := n.Status(); !s.NtfyHTTP || !s.WebhookHTTP || !s.HasToken {
+		t.Fatal(s)
+	}
+	d.Server = "http://alerts.example"
+	if err := n.Configure(d, false); !errors.Is(err, ErrDestination) {
+		t.Fatal("accepted public ntfy over HTTP")
+	}
+	d.Server = "https://alerts.example"
+	d.URL = "http://webhook.example/events"
+	if err := n.Configure(d, false); !errors.Is(err, ErrDestination) {
+		t.Fatal("accepted public webhook over HTTP")
+	}
+	d.URL = "https://webhook.example/events"
+	if err := n.Configure(d, false); err != nil {
+		t.Fatal(err)
+	}
+	if s := n.Status(); s.NtfyHTTP || s.WebhookHTTP {
+		t.Fatal(s)
 	}
 }
