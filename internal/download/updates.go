@@ -36,7 +36,8 @@ type TrackedModel struct {
 
 func (c *Catalog) Tracked() ([]TrackedModel, error) {
 	rows, err := c.db.Query(`SELECT m.folder,m.manifest,m.pinned,m.tracked_ref='',coalesce(m.ignored_sha,''),c.result
- FROM models m LEFT JOIN candidates c USING(folder_key) ORDER BY m.folder`)
+ FROM models m LEFT JOIN candidates c USING(folder_key)
+ WHERE json_extract(CAST(m.manifest AS TEXT),'$.Library')=coalesce((SELECT library FROM pairing),json_extract(CAST(m.manifest AS TEXT),'$.Library')) ORDER BY m.folder`)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,8 @@ func (c *Catalog) Tracked() ([]TrackedModel, error) {
 
 // A slow request must never replace a newer installation, pick or policy.
 func (c *Catalog) record(v TrackedModel, result *Candidate) error {
-	return c.write(func(tx *sql.Tx) error {
+	saved := false
+	err := c.write(func(tx *sql.Tx) error {
 		key := folded(v.Installed.Folder)
 		var raw []byte
 		var pinned bool
@@ -75,7 +77,11 @@ func (c *Catalog) record(v TrackedModel, result *Candidate) error {
 		if err := tx.QueryRow("SELECT manifest,pinned,coalesce(ignored_sha,'') FROM models WHERE folder_key=?", key).Scan(&raw, &pinned, &ignored); err != nil {
 			return err
 		}
-		if !matchesManifest(raw, &v.Installed) || pinned || ignored != v.Ignored {
+		var paired string
+		if err := tx.QueryRow("SELECT COALESCE((SELECT library FROM pairing),?)", v.Installed.Library).Scan(&paired); err != nil {
+			return err
+		}
+		if paired != v.Installed.Library || !matchesManifest(raw, &v.Installed) || pinned || ignored != v.Ignored {
 			return nil
 		}
 		// Cache confirmed tags from old manifests without rewriting the share.
@@ -93,8 +99,13 @@ func (c *Catalog) record(v TrackedModel, result *Candidate) error {
 			return err
 		}
 		_, err = tx.Exec("INSERT OR REPLACE INTO candidates VALUES(?,?,?)", key, result.Problem == "", data)
+		saved = true
 		return err
 	})
+	if err == nil && saved && result.SHA != "" {
+		c.notifications.publish("update:"+v.Installed.Folder+":"+result.SHA, "sent", Event{Type: "update_found", Model: v.Installed.Folder, Commit: result.SHA, Message: "New revision available. Review Updates."})
+	}
+	return err
 }
 
 func (c *Catalog) candidate(folder, id string) (Candidate, error) {

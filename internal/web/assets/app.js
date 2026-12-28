@@ -1,18 +1,20 @@
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
 import {updates,showStorage} from './updates.js'
+import {recovery,restore,notifications} from './recovery.js'
 import {model} from './model.js'
 
 const page = location.pathname.slice(1) || 'search'
 const params = new URLSearchParams(location.search)
 const storage = document.querySelector('#storage')
 const nav = document.querySelector('nav')
-for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library'],['updates','Updates']]) {
+for (const [path,label] of [['search','Search'],['downloads','Downloads'],['library','Library'],['updates','Updates'],['recovery','Recovery']]) {
   nav.append(h('a',{href:'/'+path},icon(path),label))
 }
 
 function setup(info) {
   const adopt = info.Action==='adopt'
-  const label = adopt ? 'Adopt existing library' : 'Initialize library'
+  const replace=info.Action==='replace'
+  const label = replace?'Initialize replacement library':adopt ? 'Adopt existing library' : 'Initialize library'
   title(label)
   nav.hidden=true
   storage.replaceChildren(pill('Setup required','amber'))
@@ -21,6 +23,7 @@ function setup(info) {
   const checked = h('input',{type:'checkbox'})
   const submit = button(label,async () => {
     const report = await api('confirm',{Action:info.Action,Confirmation:info.Confirmation,Verify:verify.checked})
+    if (replace) {location.replace('/restore');return}
     if (!adopt) {location.replace('/search');return}
     main.replaceChildren(h('section','panel setup',
       h('span','emblem success',icon('check')),
@@ -28,7 +31,7 @@ function setup(info) {
       report.Skipped?.length ? h('div','skipped',h('h2',null,'Skipped models'),
         h('p',null,'These models need repair or a new download. Their files were left untouched.'),
         report.Skipped.map(s=>h('div','notice',h('strong',null,s.Folder),h('div',null,s.Reason)))) : null,
-      link('Open library','/library','button primary')))
+      row(link('Open library','/library','button primary'),report.Skipped?.length?link('Repair or adopt skipped models','/recovery','button'):null)))
     storage.replaceChildren(pill('Connected','green'))
     window.scrollTo(0,0)
   },'button primary','check')
@@ -36,14 +39,14 @@ function setup(info) {
   checked.onchange=()=>{submit.disabled=!checked.checked}
   main.replaceChildren(h('section','panel setup',
     h('span','emblem',icon('drive')),
-    heading(label,adopt ? 'A library marker was found. Confirm the ID to rebuild the catalog from the models on this drive.' :
+    heading(label,replace?'The paired library is missing. Only continue if you replaced the failed pool with this empty mount. This creates a new library ID and retires the old download jobs. Your recorded models and picks stay in the catalog.':adopt ? 'A library marker was found. Confirm the ID to rebuild the catalog from the models on this drive.' :
       'Check the storage below. Initialization writes a small marker to identify this library on future starts.'),
     h('div','inset',line('Models mount',m.Path),line('Source',m.Source),line('Device',m.Device),
       line('Mount ID',m.ID),line('File system',m.Filesystem),line('Root',m.Root),
       line('Free space',size(m.Available)+' of '+size(m.Capacity)),
-      adopt && line('Library ID',h('code',null,info.LibraryID))),
+      (adopt||replace) && line(replace?'Previous library ID':'Library ID',h('code',null,info.LibraryID))),
     adopt && h('label','check',verify,'Also verify file hashes. This reads every model file.'),
-    h('label','check',checked,adopt?'I confirm this is my existing library.':'I confirm this is the correct models drive.'),
+    h('label','check',checked,replace?'I confirm the old pool is lost and this is the empty replacement.':adopt?'I confirm this is my existing library.':'I confirm this is the correct models drive.'),
     h('div','actions',submit)))
 }
 
@@ -51,7 +54,7 @@ function storageError(e) {
   storage.replaceChildren(pill('Offline','amber'))
   main.replaceChildren(h('section','panel setup',h('span','emblem',icon('drive')),
     heading('Check your storage',e.message),
-    h('div','actions',button('Retry storage',async()=>{await api('connect',{});location.reload()},'button primary'))))
+    h('div','actions',button('Retry storage',async()=>{await api('connect',{});location.reload()},'button primary'),link('Notifications','/notifications'))))
 }
 
 function search() {
@@ -109,7 +112,7 @@ function library(data,attention) {
   const total=files=>files.reduce((s,f)=>s+f.Size,0)
   const bytes=models.reduce((s,v)=>s+total(v.Files),0)
   main.replaceChildren(h('div','between pagehead',heading('Library','Models installed on your local storage.'),
-    link([icon('plus'),'Find models'],'/search','button primary')),
+    row(link([icon('recovery'),'Verify or restore'],'/recovery'),link([icon('plus'),'Find models'],'/search','button primary'))),
     h('div','panel stats',
       h('div',null,muted('Installed models'),h('strong',null,models.length)),
       h('div',null,muted('Library size'),h('strong',null,size(bytes))),
@@ -279,12 +282,18 @@ async function downloads() {
 }
 
 async function start() {
+  if (page==='notifications') {
+    try {await notifications()} catch(e){storageError(e)}
+    return
+  }
   let info
   try {info=await api('state')} catch(e){storageError(e);return}
   setMount(info.Mount.Path)
   if(info.Action) { setup(info);return }
   showStorage(info)
   try {
+    if (page==='recovery') await recovery()
+    if (page==='restore') await restore()
     if (page==='search') await search()
     if (page==='model') {
       main.replaceChildren(h('p',{role:'status'},'Analyzing model files…'))

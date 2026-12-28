@@ -62,7 +62,15 @@ func moves(j Job) ([]move, error) {
 	}
 	for i, f := range j.Base.Files {
 		if !keep[f.Destination] {
-			steps = append(steps, move{folder: path.Dir(f.Destination), from: path.Base(f.Destination), to: fmt.Sprintf("%s-%d.old", prefix, i), file: f.File, backup: true})
+			original := move{folder: path.Dir(f.Destination), from: path.Base(f.Destination), to: fmt.Sprintf("%s-%d.old", prefix, i), file: f.File, backup: true}
+			if damage, ok := j.damage(f.Path); ok {
+				if damage.Kind == missingFile {
+					continue
+				}
+				original.file = damage.Actual
+				original.owner = damage.Owner
+			}
+			steps = append(steps, original)
 		}
 	}
 	for i, it := range j.Items {
@@ -70,7 +78,11 @@ func moves(j Job) ([]move, error) {
 			steps = append(steps, move{folder: path.Dir(it.Destination), partFolder: path.Dir(it.partPath()), from: partName(j.ID, i), to: path.Base(it.Destination), file: it.File, owner: it.Owner})
 		}
 	}
-	steps = append(steps, move{folder: folder, from: manifestName, to: prefix + ".old", file: document(old), backup: true},
+	oldDoc := document(old)
+	if j.Repair != nil {
+		oldDoc = j.Repair.OriginalManifest
+	}
+	steps = append(steps, move{folder: folder, from: manifestName, to: prefix + ".old", file: oldDoc, backup: true},
 		move{folder: folder, from: prefix + ".next", to: manifestName, file: document(next)})
 	return steps, nil
 }
@@ -169,14 +181,20 @@ func (q *Queue) persistSwap(e *entry, j Job, commit bool) error {
 			if err := install(tx, j.manifest()); err != nil {
 				return err
 			}
-			if _, err := tx.Exec("UPDATE models SET ignored_sha=NULL WHERE folder_key=?", folded(j.Base.Folder)); err != nil {
-				return err
+			if j.Repair == nil {
+				if _, err := tx.Exec("UPDATE models SET ignored_sha=NULL WHERE folder_key=?", folded(j.Base.Folder)); err != nil {
+					return err
+				}
 			}
 		}
 		return saveSnapshot(tx, j)
 	})
 	if err != nil {
 		return err
+	}
+	if commit {
+		// A recurrence of the same fault after repair is a new occurrence.
+		q.catalog.notifications.publish("verify:"+j.Base.Folder, "ok", Event{})
 	}
 	q.mu.Lock()
 	e.Job = j
@@ -188,7 +206,8 @@ func (q *Queue) persistSwap(e *entry, j Job, commit bool) error {
 func (q *Queue) beginSwap(e *entry, j *Job, steps []move) error {
 	old := fileMap(j.Base.selection().Files)
 	for _, it := range j.Items {
-		if _, ok := old[it.File.Path]; !ok {
+		damage, _ := j.damage(it.File.Path)
+		if _, ok := old[it.File.Path]; !ok || damage.Kind == missingFile {
 			if _, err := q.newDestination(it.Destination); err != nil {
 				return err
 			}
@@ -476,6 +495,7 @@ func (q *Queue) swap(id string, reverse bool) (bool, error) {
 			j.Items[i].RootPart = false
 		}
 		j.Base = nil
+		j.Repair = nil
 	}
 	j.Journal = nil
 	if err = q.persistSwap(e, j, false); err != nil {
@@ -501,7 +521,13 @@ func (q *Queue) Swap(ids []string, reverse bool) []SwapResult {
 			result.Problem = "Skipped because an earlier swap stopped. Review this model again."
 		} else {
 			delayed, err := q.swap(id, reverse)
+			q.catalog.notifications.reschedule()
 			if err != nil {
+				q.mu.Lock()
+				if e := q.jobs[id]; e != nil {
+					q.catalog.notifications.interrupted(e.Job)
+				}
+				q.mu.Unlock()
 				stopped = true
 				result.Problem = "The swap stopped. Keep the model closed, check storage and review its status below."
 				result.Detail = err.Error()

@@ -213,12 +213,13 @@ func validateRoot(root string, m Mount, probe inspector, id string) (markerStamp
 }
 
 type Library struct {
-	dir   *os.File
-	mount Mount
-	stamp markerStamp
-	id    string
-	probe inspector
-	lost  atomic.Bool
+	dir    *os.File
+	mount  Mount
+	stamp  markerStamp
+	id     string
+	probe  inspector
+	lost   atomic.Bool
+	onLost func()
 }
 
 // Open starts a fresh session using the ID saved during initialization.
@@ -260,7 +261,9 @@ func (l *Library) check() error {
 	}
 	stamp, err := validateRoot(l.dir.Name(), l.mount, l.probe, l.id)
 	if err != nil || stamp != l.stamp || l.lost.Load() {
-		l.lost.Store(true)
+		if !l.lost.Swap(true) && l.onLost != nil {
+			l.onLost()
+		}
 		return ErrStorage
 	}
 	return nil

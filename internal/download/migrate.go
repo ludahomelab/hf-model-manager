@@ -14,6 +14,14 @@ import (
 // Legacy installs already have final files, but no per-folder manifest.
 const importing State = "importing"
 
+const schemaV4 = `
+CREATE TABLE verify_settings (id INTEGER PRIMARY KEY CHECK(id=1), config BLOB NOT NULL);
+CREATE TABLE verification (folder_key TEXT PRIMARY KEY REFERENCES models(folder_key) ON DELETE CASCADE, result BLOB NOT NULL);
+CREATE TABLE skipped (folder TEXT PRIMARY KEY, library TEXT NOT NULL, reason TEXT NOT NULL, manifest BLOB);
+CREATE TABLE event_keys (id TEXT PRIMARY KEY, occurrence TEXT NOT NULL);
+CREATE TABLE outbox (id INTEGER PRIMARY KEY, payload BLOB NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL);
+PRAGMA user_version=4;`
+
 const schemaV1 = `
 CREATE TABLE pairing (
 	singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -82,6 +90,11 @@ func (c *Catalog) migrate(legacy []string) error {
 			}
 			fallthrough
 		case 3:
+			if _, err := tx.Exec(schemaV4); err != nil {
+				return err
+			}
+			fallthrough
+		case 4:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)

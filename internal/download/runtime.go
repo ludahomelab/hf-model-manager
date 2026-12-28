@@ -56,6 +56,8 @@ func (r *Runtime) Connect() error {
 			c.Close()
 			return err
 		}
+		c.notifications = newNotifier(c)
+		c.notifications.start()
 		r.catalog, r.tracker = c, t
 		t.start()
 	}
@@ -68,18 +70,31 @@ func (r *Runtime) Connect() error {
 	}
 	l, err := openLibrary(r.models, p.Library, r.probe)
 	if err != nil {
+		r.catalog.notifications.storage(true)
+		if preview, previewErr := r.inspectSetup(); previewErr == nil && preview.Action == "replace" {
+			return nil // wait for explicit confirmation of the new mount
+		}
 		return err
 	}
 	return r.start(l)
 }
 
 func (r *Runtime) start(l *Library) error {
+	n := r.catalog.notifications
+	l.onLost = func() { n.storage(true) }
 	q, err := NewQueue(l, r.catalog, r.options)
 	if err != nil {
 		l.Close()
 		return err
 	}
+	if err := q.startVerifier(); err != nil {
+		q.Close()
+		l.Close()
+		return err
+	}
 	r.queue, r.lib = q, l
+	r.catalog.notifications.storage(false)
+	r.catalog.notifications.reschedule()
 	return nil
 }
 
@@ -99,6 +114,7 @@ func (r *Runtime) Close() error {
 		r.tracker.cancel()
 		<-r.tracker.done
 		r.tracker = nil
+		r.catalog.notifications.close()
 		err := r.catalog.Close()
 		r.catalog = nil
 		return err
@@ -125,9 +141,6 @@ func (r *Runtime) Session() (Setup, *Queue, *Catalog, error) {
 		live := r.lib.mount
 		live.Available, live.Capacity = m.Available, m.Capacity
 		return Setup{Mount: live, LibraryID: r.lib.id}, r.queue, r.catalog, nil
-	}
-	if _, err := r.catalog.Pairing(); !errors.Is(err, sql.ErrNoRows) {
-		return Setup{}, nil, nil, ErrStorage
 	}
 	s, err := r.inspectSetup()
 	if err != nil {
@@ -158,9 +171,26 @@ func (r *Runtime) inspectSetup() (Setup, error) {
 		return Setup{}, ErrStorage
 	}
 	s := Setup{Mount: m, Action: "initialize"}
+	pairing, pairErr := r.catalog.Pairing()
+	if pairErr != nil && !errors.Is(pairErr, sql.ErrNoRows) {
+		return Setup{}, pairErr
+	}
 	f, err := openRegular(dir, marker, unix.O_RDONLY)
 	if errors.Is(err, os.ErrNotExist) {
+		if pairErr == nil {
+			// A missing marker in a populated folder is not a replacement.
+			if _, err = dir.Readdirnames(1); !errors.Is(err, io.EOF) {
+				return Setup{}, ErrStorage
+			}
+			s.Action, s.LibraryID = "replace", pairing.Library
+		}
 		return s, nil
+	}
+	if pairErr == nil {
+		if f != nil {
+			f.Close()
+		}
+		return Setup{}, ErrStorage
 	}
 	if err != nil {
 		return Setup{}, ErrStorage
@@ -189,7 +219,12 @@ func (r *Runtime) Confirm(action, confirmation string, verify bool) (RebuildRepo
 		return report, ErrStorage
 	}
 	id := s.LibraryID
-	if action == "initialize" {
+	if action == "replace" {
+		id, err = r.catalog.replace(r.models, old.Mount, old.LibraryID, r.probe)
+		if err != nil {
+			return report, err
+		}
+	} else if action == "initialize" {
 		id, err = r.catalog.initialize(r.models, old.Mount, r.probe)
 		if err != nil {
 			return report, err
@@ -238,4 +273,13 @@ func (r *Runtime) Tracker() (*Tracker, error) {
 		return nil, ErrStorage
 	}
 	return r.tracker, nil
+}
+
+func (r *Runtime) Notifications() (*Notifier, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.catalog == nil {
+		return nil, ErrStorage
+	}
+	return r.catalog.notifications, nil
 }
