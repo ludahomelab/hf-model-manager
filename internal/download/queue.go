@@ -27,6 +27,7 @@ var (
 )
 
 type Options struct {
+	Umask       os.FileMode // Match process permissions when promoting private parts via chmod.
 	Token       string
 	Margin      int64         // zero selects DefaultMargin
 	RetryWindow time.Duration // zero selects DefaultRetryWindow
@@ -59,6 +60,7 @@ type Queue struct {
 	store       Store
 	catalog     *Catalog
 	Verify      *Verifier
+	publishMode os.FileMode
 	margin      uint64
 	closed      bool
 	changed     chan struct{}
@@ -110,9 +112,10 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 		return nil, err
 	}
 	q := &Queue{
-		release:  sync.OnceFunc(store.session.Unlock),
-		planning: make(map[string]bool),
-		lib:      lib, catalog: store, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
+		publishMode: 0664 &^ options.Umask,
+		release:     sync.OnceFunc(store.session.Unlock),
+		planning:    make(map[string]bool),
+		lib:         lib, catalog: store, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
 		slots: make(chan struct{}, 2), source: src, interval: checkpointInterval,
 		rename: unix.Renameat2, syncPart: syncEntry, retryWindow: options.RetryWindow,
 	}

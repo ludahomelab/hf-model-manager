@@ -95,7 +95,7 @@ func (v *Verifier) Status() (VerifyStatus, <-chan struct{}) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	s := v.status
-	s.Zone = time.Now().Format("MST")
+	s.Zone = time.Local.String()
 	return s, v.changed
 }
 

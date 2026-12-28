@@ -1,0 +1,124 @@
+# HF Model Manager
+
+Keep one copy of your Hugging Face models on a dedicated Unraid server. Use the browser to choose files, review space, download, verify and stage updates. Computers running LM Studio, MLX or llama.cpp-style runtimes open the same files over SMB. The server manages files and never runs model code.
+
+[Unraid template](unraid/my-hf-model-manager.xml) · [Settings screenshots](docs/review/milestone-8) · [Update walkthrough](docs/review/milestone-6) · [REST API](API.md)
+
+**Before installing**, check that the [container package](https://github.com/ludahomelab/hf-model-manager/pkgs/container/hf-model-manager) is public and has the tag you want. The template uses `latest`. Publishing and visibility are separate [one-time setup steps for the maintainer](#publishing-the-image). A public repository alone does not make an image available.
+
+## 1. Prepare storage
+
+Use a 64-bit x86 Unraid 7 server. Plan for two separate local storage pools. Keep backups outside both pools.
+
+| Host path | Container path | Purpose |
+| --- | --- | --- |
+| `/mnt/user/models` | `/models` | Exclusive share on the SSD btrfs RAID 0 pool. Clients read it over SMB. |
+| `/mnt/user/appdata/hf-model-manager` | `/data` | Private appdata on a **different pool**. Holds the catalog, settings, jobs and credentials. |
+
+1. In **Main**, verify that the SSD pool is mounted and healthy. RAID 0 has no redundancy. One failed device can lose every model. The catalog on the other pool lets you restore the recorded commits and selections as long as the files are still available on the Hub.
+2. Under **Settings → Global Share Settings**, enable **Permit exclusive shares**. If required, stop the array first and start it again afterwards.
+3. Open **Shares → Add Share** and name it `models`. Set **Primary storage** to the SSD pool and **Secondary storage** to **None**. Keep NFS export off. Apply, then reopen the share and verify **Exclusive access** says **Yes**. Existing files on another disk can prevent this. Resolve that before continuing.
+4. Set the share's SMB export to **Yes**, security to **Private** and grant each client account **Read-only**. Use the server's own local share path for the container. Never give it a network mount.
+5. Check the **appdata** share's storage settings. Keep the manager's directory on another pool with no mover destination on the models pool. Keep it private. Create both host directories before starting. Ensure the container user can read and write both. If two `/mnt/user` paths present the same device, select the real pool path for appdata, such as `/mnt/<appdata-pool>/appdata/hf-model-manager`. Mount and device checks cannot prove the physical disk layout.
+
+The container needs **read/write** mappings for both paths. Restrict clients separately with SMB permissions. Do not map a second path to the same files or run a second manager against either directory.
+
+## 2. Install on Unraid 7
+
+### Use the public template in the web interface
+
+Current Unraid 7 Docker Manager reads local XML templates. Its old GitHub template repository downloader is disabled. Download this repository's single XML file and put it in **User templates** using the web interface. This requires no terminal, plugin, flash SMB export or Community Applications listing.
+
+1. Open [my-hf-model-manager.xml on GitHub](https://github.com/ludahomelab/hf-model-manager/blob/main/unraid/my-hf-model-manager.xml). Choose **Download raw file**. Keep the exact filename `my-hf-model-manager.xml`. If you already installed the container, edit it in **Docker** instead of overwriting a saved template.
+2. In Unraid, check **Settings → Docker → Enable Docker**. Then open **Main → Boot Device** and use the folder or browse icon for **Flash**. In the file manager, open `config → plugins → dockerMan → templates-user`. The full directory is `/boot/config/plugins/dockerMan/templates-user/`. If missing, open **Docker → Add Container** once to populate template folders, then go back.
+3. Choose **Upload** in that directory and select the XML. Leave all other flash files alone. If your release or permissions hide the file manager or upload control, use the manual form below.
+4. Open **Docker → Add Container → Template**. Under **User templates**, select **hf-model-manager**. The selector removes the `my-` prefix. Check the host paths, set **Time zone** to your own IANA zone name, and review the settings below. Keep **Privileged** off.
+5. Click **Apply**, wait for the image pull and start the container. Click its icon in **Docker → WebUI**. If the registry says access denied, check package visibility and the selected tag first.
+
+See [Unraid's container guide](https://docs.unraid.net/unraid-os/using-unraid-to/run-docker-containers/managing-and-customizing-containers/) and the [Unraid 7.3 Docker Manager source](https://github.com/limetech/webgui/blob/7.3/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php) for the template handling.
+
+### Manual Add Container form
+
+Open **Docker → Add Container** and leave the template blank. Use **Advanced View** for WebUI and icon. Use **Add another Path, Port, Variable, Label or Device** for each mapping or variable.
+
+| Field | Value |
+| --- | --- |
+| Name | `hf-model-manager` |
+| Repository | `ghcr.io/ludahomelab/hf-model-manager:latest` |
+| Network Type | Bridge |
+| Privileged | Off |
+| WebUI | `http://[IP]:[PORT:18473]` |
+| Icon URL | `https://raw.githubusercontent.com/ludahomelab/hf-model-manager/main/unraid/icon.png` |
+| Port | Host `18473` → container `18473`, TCP. If busy, change the host port only. |
+| Path | `/mnt/user/models` → `/models`, Read/Write |
+| Path | `/mnt/user/appdata/hf-model-manager` → `/data`, Read/Write |
+| `TZ` | `Etc/UTC` by default. Set your own zone for both schedules. |
+| `PUID` / `PGID` | Two variables, `99` and `100` by default (Unraid nobody and users). Use IDs with write access to both directories. |
+| `UMASK` | `0002`. To allow only the owner and group to read models, use `0027` and check client group access. |
+| `ALLOWED_HOSTS` | Empty by default. Add hostnames separated by commas, without schemes, ports or wildcards. IP addresses and localhost already work. |
+| `RESET_PASSWORD` | Leave empty. Use `1` temporarily for [password recovery](#recover-a-forgotten-password). |
+
+Choose **Apply**, then open `http://<unraid-ip>:18473`. Replace `<unraid-ip>` with the server's LAN address. Keep access restricted to the administrator during first run.
+
+## 3. First run
+
+1. Choose **Initialize library**. Check the displayed path, mount identity, device and capacity against the models pool before confirming. Only confirmation writes `.hfmm-root`. If the folder already has a marker and the catalog is empty, use **Adopt existing library**, verify its ID and review skipped models. Never delete a marker to bypass a storage warning.
+2. Immediately open **Settings → Password and token** and set a web password of at least 12 characters. You can also follow the banner to set it before initialization. Until then anyone who can reach the UI can manage the library or create keys.
+3. Public models work without a token. For private or gated models, first accept the model's terms or request access on Hugging Face. Enter a read token, select **Test token**, check the account and role, then **Save token**. Saved values stay hidden. Use HTTPS for credentials.
+4. Search for a model. Choose the branch or revision, quantization, components or individual files. Review the exact files, existing files being reused, required bytes, free space and margin before queueing. Use **Library → Add files** for additions at the installed commit.
+
+Check **Downloads** for progress, pause, resume or cancellation. A fresh download writes a hidden part on the destination filesystem, verifies it and renames it in place. There is no second full download cache. Leave the default 1 GiB margin or adjust it under **Settings → Storage and theme**. A staged update needs room for its changed and new files while the installed version remains available.
+
+## 4. Open the share from clients
+
+**Delete models through HF Model Manager, never in Finder or Explorer. LM Studio cannot download into this read-only share.** Use the manager to download and update models. The app removes superseded files during confirmed swaps and can discard staged files. This release has no standalone button to delete an entire installed model. Do not work around that by giving clients write access.
+
+| Client | Steps |
+| --- | --- |
+| macOS and LM Studio | In Finder choose **Go → Connect to Server** (⌘K). Enter `smb://<unraid-ip>/models` and sign in with a read-only account. In LM Studio open **My Models**, use the models directory picker and select the mounted share root, usually `/Volumes/models`. Refresh the list. Keep the share mounted while loading. |
+| MLX | Mount the share in Finder and select the model directory containing the configuration, tokenizer and weights, for example `/Volumes/models/owner/model`. With MLX LM use `mlx_lm.generate --model /Volumes/models/owner/model --prompt "Hello"`. Keep client caches on a local writable disk. |
+| Windows | In Explorer choose **This PC → Map network drive**. Map `\\<unraid-ip>\models` to a drive such as `M:`. In a llama.cpp-style runtime select `M:\owner\model\model.gguf`, or the first shard of a split GGUF. |
+| Linux | In the file manager open `smb://<unraid-ip>/models`. If the runtime needs a filesystem path, mount the same SMB share read-only with the system's CIFS mount tools, for example at `/mnt/models`. Open `/mnt/models/owner/model/model.gguf`. |
+
+File names and folders depend on the chosen repository. Revision folders include `--rev-`. If a runtime cannot discover a nested or split model, open the first file directly where supported. Model execution and any decision to trust downloaded remote code belong to the client.
+
+## Day-to-day operation
+
+- **Updates** checks the Hub against the catalog. Set a schedule in Settings or check manually. Pin a model to its installed commit or ignore one upstream revision. A staged update stays hidden until you approve a swap. Before confirming, unload the affected models on **every** client and turn off automatic reload. If maintenance is interrupted, keep clients closed and resume or roll back in Updates. A client holding an old SMB file open can delay the return of free space.
+- **Recovery** verifies files against their recorded digests. Scheduled verification starts off. Adjust the read limit if clients are busy. Repair downloads only missing or damaged files at the installed commit and stages them for a confirmed swap.
+- **Settings → Notifications** opens the ntfy and webhook controls. Prefer a LAN **IP address** for local services. Names ending in `.local` usually rely on multicast DNS and often fail inside a Docker bridge. HTTP on private addresses sends the ntfy token and message contents in clear text. Prefer HTTPS with a trusted certificate and a resolvable hostname. Public endpoints require HTTPS. Save and use **Send test**.
+- **Backups** should include private appdata on separate storage. Stop the container before a filesystem backup of appdata, or use SQLite's online backup facility for a consistent catalog snapshot. Copying only the live SQLite file can omit committed changes. Protect and encrypt appdata backups. The Hub token and notification secrets are readable there. A catalog-only backup excludes those files. Restoring an old catalog can restore old passwords and revoked keys. Review access before reconnecting clients.
+
+After a lost models pool, point `/models` at a new, empty exclusive share and keep the original `/data`. Confirm the replacement, then review the exact recorded commits, picks and free space before queueing. If appdata was lost instead, keep the models share intact, restrict access and adopt the existing marker. Review skipped models under Recovery. Set a new web password and recreate credentials as needed.
+
+### API and HTTPS
+
+The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. Leave swap permission off unless the client can confirm shutdown on every machine. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
+
+HTTP exposes passwords, cookies and tokens to anyone observing the connection. Use a trusted reverse proxy such as SWAG or Nginx Proxy Manager for HTTPS.
+
+1. Configure a hostname and trusted certificate at the proxy. Forward to `http://<unraid-ip>:18473` and preserve the external Host and Origin. Disable response buffering for live events.
+2. In the Unraid template, add the external hostname to `ALLOWED_HOSTS` without a scheme, path or port. Apply the change. Use the HTTPS hostname for the UI and append `/api/v1` for scripts.
+3. Restrict direct access to the HTTP port. All browsers behind a proxy share its login limit of five failed attempts in five minutes. The server uses the connecting address and ignores forwarded client IPs. Do not expose this service to the public internet.
+
+### Recover a forgotten password
+
+1. Restrict access to the administrator. Open **Docker → hf-model-manager → Edit** and enable **Advanced View**. Set `RESET_PASSWORD` to `1` and apply the change to restart.
+2. The UI is open during recovery. Set a new password in Settings. API keys survive this reset.
+3. Clear `RESET_PASSWORD` and apply again. Leaving it set displays a warning. The reset runs once and rearms only after starting without the flag.
+
+### Storage or permissions warning
+
+Check that both host directories exist, are bound to the correct container paths and reside on different devices. Check the library marker and the user and group permissions. Use **Retry storage** after correcting a missing mount. If the bind itself changed, restart the container. Never initialize a fallback directory in place of a missing share.
+
+The image starts with just enough time as root to clear supplementary groups and switch to the configured group and user. It drops privileges before opening storage or listening on the network. It never recursively changes ownership. The mask applies to directories, new files and promoted downloads. With the defaults, new directories use `0775`, published models use `0664`, and private credentials and database files use `0600`. Recheck inherited permissions on the host if your share has custom ACLs.
+
+## Publishing the image
+
+These steps are for the package maintainer. Installing an already public image needs no GitHub credentials.
+
+1. The [workflow](.github/workflows/publish.yml) runs only through **Actions → Publish container → Run workflow** or a pushed `v*` tag. It uses the repository's built-in `GITHUB_TOKEN` with package write permission. Normal pushes, merges and PRs do not publish.
+2. A manual build publishes `manual-<run-number>` and `sha-<short-commit>`. A version tag such as `v1.2.3` publishes `v1.2.3`, `1.2.3`, `sha-<short-commit>` and `latest`. Only a tag push updates `latest`. For the first release, push a version tag or point the template's Repository field at a published manual tag.
+3. **The first GHCR package defaults to private even for a public repository.** In GitHub open the account's **Packages → hf-model-manager → Package settings → Danger Zone → Change visibility → Public**. Confirm the package name and the warning. [Making it public is irreversible](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Unraid can then pull the public package anonymously.
+
+For a local build from the repository root, use `docker build -t hf-model-manager:local .` on amd64. The multi-stage build uses Go 1.26.12 with CGO disabled. The scratch runtime contains the static binary with embedded time zone data and a CA certificate bundle. There is no recurring Docker healthcheck or idle browser polling. Check the container state, logs and the UI when diagnosing a problem.

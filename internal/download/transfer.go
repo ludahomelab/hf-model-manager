@@ -291,7 +291,7 @@ func (q *Queue) promote(id string, i int, it Item) error {
 		if it.Published {
 			return ErrConflict
 		}
-		if err = f.Chmod(0664); err != nil {
+		if err = f.Chmod(q.publishMode); err != nil {
 			return err
 		}
 		if err = f.Sync(); err != nil {

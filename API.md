@@ -6,7 +6,8 @@ Use `/api/v1` from an AI agent or a server-side script. The browser uses private
 
 1. Restrict network access and set the web password in **Settings → Password and token** before creating keys. Anyone with UI access can create a Manage key. Test and save a Hugging Face read token here if private or gated repositories are needed. The server supplies it to the Hub.
 2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap permission and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
-3. Use HTTPS through a trusted reverse proxy preserving the original Host. The built-in HTTP listener defaults to port 18473. Use an IP literal, localhost or a name configured with `-allowed-hosts`. Keep authorization headers and request bodies out of logs.
+3. On a trusted LAN, an AI agent uses `http://<unraid-ip>:18473/api/v1`. The app serves plain HTTP, which exposes keys and data to anyone able to observe the connection. Keep authorization headers and request bodies out of logs.
+4. For HTTPS, use a reverse proxy such as SWAG or Nginx Proxy Manager. Forward to the HTTP listener, preserve the public Host and Origin, and put the proxy hostname in `ALLOWED_HOSTS` without a scheme or port. All browser clients behind that proxy share one login lockout. Use the HTTPS base URL when connecting through it.
 
 | Key | Allowed operations |
 | --- | --- |
@@ -18,10 +19,10 @@ A Manage key can use the saved account's Hub access. Protect it accordingly. Dis
 
 ### curl setup
 
-The examples use Bash, curl 7.82 or later and jq. Set the base to your server. Read the key silently or supply `HFMM_KEY` from your agent's secret store. Keep shell tracing off. The helper passes the header over standard input to keep the key out of curl arguments.
+The examples use Bash, curl 7.82 or later and jq. Replace the example IP with the Unraid server address. Read the key silently or supply `HFMM_KEY` from your agent's secret store. Keep shell tracing off. The helper passes the header over standard input to keep the key out of curl arguments.
 
 ```bash
-HFMM_BASE=https://models.home.arpa/api/v1
+HFMM_BASE=http://192.0.2.10:18473/api/v1
 read -rs -p 'HF Model Manager key: ' HFMM_KEY
 printf '\n'
 hfmm_curl() {

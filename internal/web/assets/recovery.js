@@ -1,4 +1,4 @@
-import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,count,badge,empty,errorBox,technical} from './ui.js'
+import {scheduledTime,h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,count,badge,empty,errorBox,technical} from './ui.js'
 
 const date=stamp=>new Date(stamp).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
 const back=()=>link([icon('back'),'Recovery'],'/recovery','back')
@@ -73,7 +73,7 @@ export async function recovery(message=''){
   if(active) actions.append(s.State==='Paused'?control('Resume','resume','',true):control('Pause','pause'),control('Cancel','cancel'))
   else if(folders.length) actions.append(control('Verify now','start','',true))
   const status=h('div',{class:'sub break',role:'status'})
-  const next=s.Settings.Enabled?'Next verification '+date(s.Settings.Next):'Automatic verification is off.'
+  const next=s.Settings.Enabled?'Next verification '+scheduledTime(s.Settings.Next,s.Zone):'Automatic verification is off.'
   main.replaceChildren(
     h('div','between pagehead',heading('Recovery','Check installed files and restore damaged models.'),
       link([icon('bell'),'Notifications'],'/notifications')),

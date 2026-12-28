@@ -1,4 +1,4 @@
-import {h,icon,main,api,button,row,muted,pill,link,title,heading,size,count,badge,technical,errorBox,empty} from './ui.js'
+import {scheduledTime,h,icon,main,api,button,row,muted,pill,link,title,heading,size,count,badge,technical,errorBox,empty} from './ui.js'
 
 const time = stamp=>new Date(stamp).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
 const commit = sha=>h('code',{title:sha},sha.slice(0,10))
@@ -183,7 +183,7 @@ export async function updates(results=[],notice='') {
       button('Discard all staged',()=>discard(staged),'button small danger')
     ]:muted(d.Attention?.length?'Resolve maintenance below before using these models.':'Stage changes first. Swaps always need your approval.')))
   const last=Date.parse(s.Last)>0?'Last checked '+time(s.Last):'No checks yet'
-  const upcoming=s.Enabled?' · Next check '+time(s.Next):''
+  const upcoming=s.Enabled?' · Next check '+scheduledTime(s.Next,s.Zone):''
   main.replaceChildren(h('div','between pagehead',heading('Updates',last+upcoming),checking),summary,schedule(s))
   if (notice) main.append(h('div','message success',notice))
   if (s.Problem && Date.parse(s.Cooldown)>Date.now()) main.append(h('div','notice',s.Problem+' Try again after '+time(s.Cooldown)+'.'))

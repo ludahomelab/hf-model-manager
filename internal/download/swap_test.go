@@ -374,3 +374,42 @@ func TestRevisionOnlySwapAndStagedTotals(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestPublicationAndSwapRespectUmask(t *testing.T) {
+	for _, mask := range []os.FileMode{0002, 0027, 0077} {
+		t.Run(fmt.Sprintf("%04o", mask), func(t *testing.T) {
+			s := &stagedFixture{l: testLibrary(t), c: newStore(t, t.TempDir())}
+			src := mockSource(t, func(w http.ResponseWriter, r *http.Request) {
+				if strings.Contains(r.URL.Path, updatedSHA) {
+					fmt.Fprint(w, "updated")
+				} else {
+					fmt.Fprint(w, "original")
+				}
+			})
+			q, err := newQueue(s.l, s.c, Options{Umask: mask}, src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(q.Close)
+			s.q = q
+			check := func(path string, want os.FileMode) {
+				t.Helper()
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := info.Mode().Perm(); got != want {
+					t.Fatalf("%s permissions %04o, want %04o", path, got, want)
+				}
+			}
+			id := s.stage(t, "org/model")
+			check(final(s.l), 0664&^mask)
+			check(part(s.l, id), 0600)
+			if result := q.Swap([]string{id}, false)[0]; result.Problem != "" {
+				t.Fatal(result)
+			}
+			check(final(s.l), 0664&^mask)
+			check(filepath.Join(s.l.dir.Name(), "org/model", manifestName), 0664&^mask)
+		})
+	}
+}
