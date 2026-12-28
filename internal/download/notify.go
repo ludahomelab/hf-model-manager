@@ -523,9 +523,13 @@ func (n *Notifier) storage(missing bool) {
 }
 
 // TokenRejected accepts only an opaque credential generation identifier
-// from the future Hub token manager, never the token itself.
+// from the Hub token manager, never the token itself.
 func (n *Notifier) TokenRejected(generation string) {
-	n.publish("token", generation, Event{Type: "token_rejected", Message: "Hugging Face rejected the saved token. Check your credentials."})
+	n.publish("token", generation, rejectionEvent())
+}
+
+func rejectionEvent() Event {
+	return Event{Type: "token_rejected", Message: "Hugging Face rejected a token. Check your credentials in Settings."}
 }
 
 // A recovered journal and a live swap error refer to the same interruption.

@@ -1,8 +1,18 @@
 # HF Model Manager • handoff
 
-**Milestone 7 ready for review.** Based on merged main 9521648. Open Recovery for exact restores, scheduled verification, repair, adoption of skipped models and notification settings. Use Updates to approve staged repairs. The interface on port 18473 remains unprotected. Keep it on a trusted network and protect connections carrying secrets.
+**Milestone 8 ready for review.** Based on merged PR #7 at 5c4e7df. Set a web password under Settings → Password and token before allowing other users onto the network. The UI on port 18473 stays open until protected. Use HTTPS through a trusted reverse proxy for credentials. See [API.md](API.md) for all 13 REST endpoints and the Hermes staging example.
 
-**Next task only is milestone 8.** General settings, Hub credentials, optional authentication, Hermes REST and API.md. Connect rejected Hub tokens to the notification hook using an opaque credential generation. No blocking questions.
+**Next task only is milestone 9.** Package for Docker and Unraid, add the manual or tagged GHCR workflow and write the GUI and client README. Include the recovery variable, TLS and host configuration, protection of appdata backups and read-only SMB restrictions. No blocking questions.
+
+## Milestone 8 checks and findings
+
+- First verified `which go && go version` returned `/home/agent/.local/bin/go` and `go1.26.12 linux/amd64`. Saved [the environment Install script](scripts/codex-install.sh) verbatim and documented its ownership in AGENTS.md. Compared the saved bytes to the environment configuration and passed `bash -n`. No install or environment change was needed.
+- Passed fresh `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go vet ./...`, `go build ./...`, a CGO-disabled binary build, module verification, JavaScript syntax checks and whitespace checks. 115 top-level tests and 83.0% combined statement coverage. Ran `go run ./cmd/hf-model-manager` on loopback with disposable paths. Settings, recovery pages and embedded assets served under CSP. An untrusted Host returned 403. Ordinary directories stayed empty after the expected 503 storage refusal.
+- Using real SQLite and a virtual clock, exercised password setup and change, session invalidation, sign-out, failed-login limits, expiry, restart, one-time reset, recovery instructions and rearming. Checked HTTPS cookie flags and rejection of unauthenticated reads, event streams and writes.
+- Tested a gated model with and without a saved token, across restart, through download and the tracker, and after rejection and removal. Verified restricted secret file modes, safe account fields, reflected token handling, no raw credential in responses, logs or catalog, and one notification for repeated rejection. A valid account denied one repository produced no rejection alert. Checked the [current upstream Hub client](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/hf_api.py) for the whoami-v2 endpoint and its strict rate limit.
+- Covered both key scopes, last use, revocation, stale approvals, Host and CORS checks, invalid JSON, API error format, queue controls, verification, staging and an opted-in swap with explicit shutdown confirmation. A read key could not queue, Manage alone could not swap and Cancel could not discard staged work. Ran the documented curl search, analysis, plan, queue and Hermes commands on a disposable loopback server. Hermes found no update, then staged one changed file after an upstream revision change, then skipped the existing staged job on the next run.
+- Chromium and Playwright exercised password and token forms, creation and revocation of a one-time key, both schedules, default theme in a fresh browser, sign-out and sign-in. Captured [ten Light and Dark pairs](docs/review/milestone-8), including the mobile key screen. Checked widths from 320 to 1366 pixels, no horizontal overflow, external requests or page errors and no requests during a two-second idle observation.
+- The first token input pattern exceeded Go’s regexp repetition bound. Replaced it with a 512-character limit. An initial browser selector for the scope included option text. A role-based selector fixed the test. All checks now pass. No required domains blocked. Used mock Hub and alert destinations, temporary library fixtures and disposable credentials. No real token, public model transfers or access to Louis’s LAN. Live private Hub permissions, the Unraid template and TLS proxy remain deployment checks.
 
 ## Milestone 7 checks and findings
 
@@ -71,6 +81,12 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 **Approved and deferred until after milestone 10.** Parallel ranges will be opt-in and off by default. Measure single-stream speed on the Unraid node first. The 4.08× cloud speedup was a single proxy-mediated comparison. Out-of-order writes may fragment extents and reduce btrfs compression. Safe resume needs durable per-range state and ordered verification. The benchmark was separate from the app. Production still uses one stream per file.
 
 ## Decision log
+
+- Use a single optional web password with Argon2id (64 MiB, three passes, one lane) and a minimum of 12 characters. Serialize hashing to bound memory and throttle after five failed attempts in five minutes per peer. Use 12-hour in-memory sessions so restart, sign-out or a password change can revoke access. A reverse proxy shares the limit across clients.
+- Consume RESET_PASSWORD=1 once in the same transaction as the password reset. Require a start without it to rearm, so an unchanged template cannot repeatedly clear a replacement password. The UI stays accessible to anyone who can reach it during recovery. Password reset leaves API keys intact.
+- Keep the tested Hub token in private appdata outside SQLite. Load it per Hub request so rotation reaches queued work. Recheck account access in a bounded worker to distinguish model restrictions from invalid credentials. Deduplicate alerts by saved generation or by digest for rejected manual entries.
+- Use a separate Bearer-only API allowlist and random named keys stored by SHA-256 digest. Record last use at authentication. Require an extra per-key permission and explicit client shutdown confirmation for one staged update swap. Keep recovery and destructive bulk operations in the browser. Restoring an older catalog also restores its password and key state, so review access after recovery.
+- Schema v5 also stores the space margin and server theme default. A saved margin overrides the startup default for subsequent checks. Keep browser-specific choices ahead of the theme default to preserve existing preferences.
 
 - Require explicit confirmation of an empty replacement mount to avoid treating a missing marker in a populated library as pool loss. Keep prior installs as pending restores so they can be restored in batches. Always use the recorded commit and exact file selection.
 - Keep verification off by default. Start at 32 MiB/s with one paced reader and an editable weekly 02:00 server-time schedule to limit contention with SMB clients. Skip busy models and retain the last complete per-model result in SQLite schema v4.
@@ -152,7 +168,6 @@ Milestone 1 checked 28 research links successfully (GitHub source files via raw 
 
 ## Remaining sequence and acceptance checks
 
-8. Settings, auth, Hermes REST and API.md.
 9. Dockerfile, Unraid template, GHCR workflow and GUI/client README including private pulls.
 10. Audit all host and feature requirements, full tests, CPU/RAM measurements and numbered TEST-CHECKLIST.md with exact expected results for Unraid install, Mac/Windows SMB, LM Studio, open clients, power cuts, restoration and image build.
 

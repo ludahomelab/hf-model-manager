@@ -135,7 +135,7 @@ function modelRow(m) {
   return card
 }
 
-function schedule(s) {
+export function schedule(s,done=()=>updates([], 'Schedule saved.')) {
   const on=h('input',{type:'checkbox',checked:s.Enabled})
   const days=h('input',{type:'number',value:s.Days,min:1,max:365,required:true})
   const at=h('input',{type:'time',value:s.At,required:true})
@@ -152,7 +152,7 @@ function schedule(s) {
     button('Save',async()=>{
       for (const field of [days,at,remind]) if (!field.reportValidity()) return
       await api('schedule',{Enabled:on.checked,Days:days.valueAsNumber,At:at.value,ReminderDays:remind.valueAsNumber})
-      await updates([], 'Schedule saved.')
+      await done()
     },'button small primary'))
   return h('details','panel timing',h('summary',null,icon('right'),'Schedule',
     muted(s.Enabled?'Every '+count(s.Days,'day')+' at '+s.At+' '+s.Zone:'Off'),

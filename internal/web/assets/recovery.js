@@ -7,7 +7,7 @@ const notice=text=>h('div','message success',icon('check'),text)
 const running=s=>s.State==='Running'||s.State==='Paused'
 let stream
 
-function timing(settings,zone){
+export function timing(settings,zone,done=()=>recovery('Verification schedule saved.')){
   const enabled=h('input',{type:'checkbox',checked:settings.Enabled})
   const number=(max,value)=>h('input',{type:'number',min:1,max,value,required:true})
   const days=number(365,settings.Days)
@@ -16,7 +16,7 @@ function timing(settings,zone){
   const save=button('Save schedule',async()=>{
     for(const field of [days,at,rate]) if(!field.reportValidity())return
     await api('verify',{Action:'schedule',Config:{Enabled:enabled.checked,Days:days.valueAsNumber,At:at.value,MiB:rate.valueAsNumber}})
-    await recovery('Verification schedule saved.')
+    await done()
   },'button small primary')
   return h('details','panel timing',h('summary',null,icon('right'),'Verification schedule',
     muted(settings.Enabled?'Every '+count(settings.Days,'day')+' at '+settings.At+' '+zone:'Off'),

@@ -53,7 +53,7 @@ func TestCatalogDurabilityAndPairing(t *testing.T) {
 	}
 	missing(t, filepath.Join(root, catalogName))
 	c := newStore(t, root)
-	checkCount(t, c, "PRAGMA user_version", 4)
+	checkCount(t, c, "PRAGMA user_version", 5)
 	checkCount(t, c, "PRAGMA synchronous", 2)
 	checkCount(t, c, "PRAGMA foreign_keys", 1)
 	if c.db.Stats().MaxOpenConnections != 1 {

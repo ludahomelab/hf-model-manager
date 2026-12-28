@@ -95,6 +95,11 @@ func (c *Catalog) migrate(legacy []string) error {
 			}
 			fallthrough
 		case 4:
+			if _, err := tx.Exec(schemaV5); err != nil {
+				return err
+			}
+			fallthrough
+		case 5:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)

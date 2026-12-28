@@ -2,6 +2,8 @@
 
 Read PROGRESS.md first. Do one milestone per task unless explicitly instructed otherwise. Update PROGRESS.md before stopping for Louis's review and merge. Record decisions with reasons, checks, failures, blocked domains, next work and open questions. Preserve DESIGN.md and RESEARCH.md as living references.
 
+`scripts/codex-install.sh` is the source of truth for the Codex environment’s Install script. Keep the environment setting in sync with this file.
+
 Work only here. No cloning, forking or vendoring other repos. Read current (2025+) upstream sources online and confirm borrowed features. Flag difficult-to-merge copying or adaptations before proceeding. Package managers are fine. Never put secrets here or expect a token. Use a mock Hub and temporary share plus small public ungated downloads when allowed (under 1 GB total). No access to Louis's network. Check Docker build/run capability before depending on it. If unavailable, test directly and record Unraid checks for Louis.
 
 ## Invariants
