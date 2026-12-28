@@ -75,7 +75,7 @@ func TestKeyScopesAndRevocation(t *testing.T) {
 	b := openUI(t, rt)
 	b.initialize()
 	read := b.createKey("reports", "read", false)
-	manage := b.createKey("Hermes", "manage", false)
+	manage := b.createKey("Library agent", "manage", false)
 	b.call("keys", map[string]any{"Action": "create", "Name": "bad", "Scope": "read", "Swaps": true}, nil, 400)
 	b.rest("", "models", nil, 401, nil)
 	b.rest("unknown", "models", nil, 401, nil)
@@ -121,7 +121,7 @@ func TestKeyScopesAndRevocation(t *testing.T) {
 	}
 }
 
-func TestHermesWorkflow(t *testing.T) {
+func TestAgentWorkflow(t *testing.T) {
 	const updated = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	f := new(fixture)
 	var advance atomic.Bool
@@ -144,7 +144,7 @@ func TestHermesWorkflow(t *testing.T) {
 	root := t.TempDir()
 	b := openUI(t, download.FixtureRuntime(t, t.TempDir(), root))
 	b.initialize()
-	manage := b.createKey("Hermes", "manage", false)
+	manage := b.createKey("Library agent", "manage", false)
 	swap := b.createKey("maintenance", "manage", true)
 	read := b.createKey("status", "read", false)
 	idle := func() {

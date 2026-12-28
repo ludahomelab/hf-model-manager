@@ -62,7 +62,7 @@ async function review(models,action,label) {
   checked.onchange=()=>{confirm.disabled=!checked.checked}
   const dialog=h('dialog',{'aria-labelledby':'swapTitle'},
     h('h2',{id:'swapTitle'},label),
-    h('div','notice','Unload or close the affected models in LM Studio, llama.cpp, Strata and MLX on every machine first. Stop automatic reloads and keep the models closed until maintenance finishes.'),
+    h('div','notice','Unload or close the affected models in LM Studio, MLX and llama.cpp-style runtimes on every machine first. Stop automatic reloads and keep the models closed until maintenance finishes.'),
     h('div','affected',ticket.Models.map(m=>h('section',null,h('h3',null,m.Folder),
       m.Repair?row(pill(m.Adopt?'Repair and adopt':'Repair','amber'),commit(m.Revision.SHA)):row(commit(m.Revision.SHA),'→',commit(m.Candidate.SHA)),
       m.Candidate.Changes?.length?diff(m.Candidate.Changes):null,muted('Library manifest · .hfmm.json')))),

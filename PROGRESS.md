@@ -1,6 +1,6 @@
 # HF Model Manager • handoff
 
-**Milestone 8 ready for review.** Based on merged PR #7 at 5c4e7df. Set a web password under Settings → Password and token before allowing other users onto the network. The UI on port 18473 stays open until protected. Use HTTPS through a trusted reverse proxy for credentials. See [API.md](API.md) for all 13 REST endpoints and the Hermes staging example.
+**Milestone 8 ready for review.** Based on merged PR #7 at 5c4e7df. Set a web password under Settings → Password and token before allowing other users onto the network. The UI on port 18473 stays open until protected. Use HTTPS through a trusted reverse proxy for credentials. See [API.md](API.md) for all 13 REST endpoints and the AI agent staging example.
 
 **Next task only is milestone 9.** Package for Docker and Unraid, add the manual or tagged GHCR workflow and write the GUI and client README. Include the recovery variable, TLS and host configuration, protection of appdata backups and read-only SMB restrictions. No blocking questions.
 
@@ -10,9 +10,9 @@
 - Passed fresh `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go vet ./...`, `go build ./...`, a CGO-disabled binary build, module verification, JavaScript syntax checks and whitespace checks. 115 top-level tests and 83.0% combined statement coverage. Ran `go run ./cmd/hf-model-manager` on loopback with disposable paths. Settings, recovery pages and embedded assets served under CSP. An untrusted Host returned 403. Ordinary directories stayed empty after the expected 503 storage refusal.
 - Using real SQLite and a virtual clock, exercised password setup and change, session invalidation, sign-out, failed-login limits, expiry, restart, one-time reset, recovery instructions and rearming. Checked HTTPS cookie flags and rejection of unauthenticated reads, event streams and writes.
 - Tested a gated model with and without a saved token, across restart, through download and the tracker, and after rejection and removal. Verified restricted secret file modes, safe account fields, reflected token handling, no raw credential in responses, logs or catalog, and one notification for repeated rejection. A valid account denied one repository produced no rejection alert. Checked the [current upstream Hub client](https://github.com/huggingface/huggingface_hub/blob/main/src/huggingface_hub/hf_api.py) for the whoami-v2 endpoint and its strict rate limit.
-- Covered both key scopes, last use, revocation, stale approvals, Host and CORS checks, invalid JSON, API error format, queue controls, verification, staging and an opted-in swap with explicit shutdown confirmation. A read key could not queue, Manage alone could not swap and Cancel could not discard staged work. Ran the documented curl search, analysis, plan, queue and Hermes commands on a disposable loopback server. Hermes found no update, then staged one changed file after an upstream revision change, then skipped the existing staged job on the next run.
+- Covered both key scopes, last use, revocation, stale approvals, Host and CORS checks, invalid JSON, API error format, queue controls, verification, staging and an opted-in swap with explicit shutdown confirmation. A read key could not queue, Manage alone could not swap and Cancel could not discard staged work. Ran the documented curl search, analysis, plan, queue and AI agent commands on a disposable loopback server. The agent found no update, then staged one changed file after an upstream revision change, then skipped the existing staged job on the next run.
 - Chromium and Playwright exercised password and token forms, creation and revocation of a one-time key, both schedules, default theme in a fresh browser, sign-out and sign-in. Captured [ten Light and Dark pairs](docs/review/milestone-8), including the mobile key screen. Checked widths from 320 to 1366 pixels, no horizontal overflow, external requests or page errors and no requests during a two-second idle observation.
-- The first token input pattern exceeded Go’s regexp repetition bound. Replaced it with a 512-character limit. An initial browser selector for the scope included option text. A role-based selector fixed the test. All checks now pass. No required domains blocked. Used mock Hub and alert destinations, temporary library fixtures and disposable credentials. No real token, public model transfers or access to Louis’s LAN. Live private Hub permissions, the Unraid template and TLS proxy remain deployment checks.
+- The first token input pattern exceeded Go’s regexp repetition bound. Replaced it with a 512-character limit. An initial browser selector for the scope included option text. A role-based selector fixed the test. All checks now pass. No required domains blocked. Used mock Hub and alert destinations, temporary library fixtures and disposable credentials. No real token, public model transfers or access to a personal LAN. Live private Hub permissions, the Unraid template and TLS proxy remain deployment checks.
 
 ## Milestone 7 checks and findings
 
@@ -133,7 +133,7 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 - Share TrustedDeliveryURL with the milestone 3 downloader so metadata and payloads use the same HTTPS LFS/Xet host rules. Strip bearer credentials and referrers on delivery redirects and retain the 8 MiB metadata cap.
 - Prefer matching safetensors exports within Diffusers variants to avoid selecting duplicate weights.
 
-- Defer approved parallel ranges until after milestone 10 so Louis can benchmark the deployed app first. Keep the feature disabled by default.
+- Defer approved parallel ranges until after milestone 10 to benchmark the deployed app first. Keep the feature disabled by default.
 - Dashboard staged bytes, configurable day reminders, per-model and global discard and one Swap all staged confirmation limit wasted space and repeated approvals.
 - Initialize library previews mount identity and capacity and requires confirmation on the same separate mount to avoid manual marker placement and accidental writes.
 - Use `<model>--rev-<sanitized ref>-<short digest>` to distinguish revisions in LM Studio.
@@ -153,7 +153,7 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 - Skip fallocate to preserve compression behavior and budget real free space plus a margin.
 - Local manifests aid inspection while the database drives checks, restore and scheduled verification.
 - Stage deltas, require a client shutdown confirmation and journal renames because Samba cannot guard local swaps.
-- Private token file, hashed UI/API credentials and origin checks separate browser and Hermes access.
+- Private token file, hashed UI/API credentials and origin checks separate browser and API access.
 - Optional redacted notifications and built-in timers remove dependence on external scripts.
 - Unraid XML with explicit IDs, mask and timezone supports SMB ownership and GUI setup.
 - Manual or v* tag publication keeps ordinary merges from shipping images.
@@ -164,7 +164,7 @@ Milestone 2 verified /home/agent/.local/bin/go 1.26.12 on linux/amd64. go test .
 
 Limits for later work: estimates exclude KV cache and runtime costs. Unknown parameter counts remain unset (zero) when the Hub omits totals. Automatic choices use recognized filenames and component conventions. Review raw file picks for nonstandard layouts. Downloader and retry work followed in milestone 3. UI pending.
 
-Milestone 1 checked 28 research links successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. There was no test suite in milestone 1. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to Louis's LAN here.
+Milestone 1 checked 28 research links successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. There was no test suite in milestone 1. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to a personal LAN here.
 
 ## Remaining sequence and acceptance checks
 

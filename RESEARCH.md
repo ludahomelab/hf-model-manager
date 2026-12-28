@@ -1,4 +1,4 @@
-# Research for Louis • 25 December 2026
+# Research • 25 December 2026
 
 Read current upstream source and live documentation, including the undated rolling manuals below. Project revisions are the GitHub HEADs observed during review. No upstream implementation or assets imported.
 

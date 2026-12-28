@@ -1,6 +1,6 @@
 # HF Model Manager REST API v1
 
-Use `/api/v1` from Hermes or a server-side script. The browser uses private `/ui` handlers. API clients need a separate API key even when the browser has no password.
+Use `/api/v1` from an AI agent or a server-side script. The browser uses private `/ui` handlers. API clients need a separate API key even when the browser has no password.
 
 ## Connect safely
 
@@ -162,7 +162,7 @@ Use the exact `Folder` and `Candidate.ID` from a current, eligible update row. R
 
 ### POST /updates/swap
 
-**Requires Manage with the separate swap permission.** Review the affected files, folder and target commit. First confirm that everyone has unloaded the model or closed LM Studio, llama.cpp, Strata and MLX on every machine. Only then send the staged job ID and explicit confirmation.
+**Requires Manage with the separate swap permission.** Review the affected files, folder and target commit. First confirm that everyone has unloaded the model or closed LM Studio, MLX and llama.cpp-style runtimes on every machine. Only then send the staged job ID and explicit confirmation.
 
 ```bash
 hfmm_curl "$HFMM_BASE/updates/swap" --json '{"ID":"staged-job-id","ClientsClosed":true}'
@@ -170,7 +170,7 @@ hfmm_curl "$HFMM_BASE/updates/swap" --json '{"ID":"staged-job-id","ClientsClosed
 
 Only one staged update can be swapped per call. Returns `ID`, `Folder` and `DelayedSpace`. Open SMB handles can delay reclamation. After a conflict or interruption inspect Updates in the UI before reopening any clients.
 
-## Hermes example — check, stage one and report
+## AI agent example — check, stage one and report
 
 Use a dedicated Manage key with swaps disabled and the helper above. Run only when authorized to stage the first eligible update. This example waits up to about five minutes for active staging before reporting the latest state. It never confirms a swap.
 

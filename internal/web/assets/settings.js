@@ -74,7 +74,7 @@ function security(d){
 }
 
 function apiKeys(d){
-  const name=h('input',{placeholder:'For example, Hermes',required:true,maxlength:100,autocomplete:'off'})
+  const name=h('input',{placeholder:'For example, Library agent',required:true,maxlength:100,autocomplete:'off'})
   const scope=h('select',null,h('option',{value:'read'},'Read'),h('option',{value:'manage'},'Manage'))
   const swap=h('input',{type:'checkbox'})
   const warning=h('div','notice',h('label','check',swap,'Allow swaps with this key'),
