@@ -6,9 +6,9 @@ Record the image digest, Unraid version, server time zone, client versions, test
 
 ## Publish and install
 
-1. **Publish a release.** On GitHub, check the intended commit on main. Open **Releases → Draft a new release → Choose a tag**. Enter a fresh version such as `v0.1.0`, choose **Create new tag**, target **main**, enter the title and release notes and click **Publish release**. Check **Actions → Publish container**.
+1. **Publish a release.** In GitHub open **Releases → Draft a new release → Choose a tag**. Select an existing version tag at the reviewed commit or enter `v0.1.0`, choose **Create new tag** and target **main**. Verify the commit includes the release workflow. Enter the title and notes, leave **This is a pre-release** unchecked for a stable build and click **Publish release**. Open **Actions → Publish container** and check the package tags.
 
-   **Expected** — The release points to the reviewed commit. One successful tag push run builds Linux amd64 for that commit. Packages lists the version with and without `v`, `sha-<seven characters>` and `latest` with the same image digest. Reusing an existing tag creates no new tag push. If there is no run, record that result and use the [manual build fallback](README.md#publishing-the-image) for subsequent tests. A manual tag does not satisfy the version or latest check.
+   **Expected** — Exactly one `release` run builds Linux amd64 from the tagged commit. The version with and without `v`, `sha-<first seven commit characters>` and `latest` share one image digest. For a release marked as a pre-release, expect the same single run and both version tags and the commit tag, with `latest` unchanged or absent. A tag push alone starts no run. The [manual fallback](README.md#publishing-the-image) produces only manual and commit tags.
 
 2. **Allow anonymous pulls.** For a first publication, review the package contents and confirm that permanent public visibility is intended. Open **Packages → hf-model-manager → Package settings → Danger Zone → Change visibility → Public** and confirm. Check the package in a signed-out browser.
 
