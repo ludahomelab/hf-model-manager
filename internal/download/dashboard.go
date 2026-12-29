@@ -10,12 +10,13 @@ import (
 type Dashboard struct {
 	StagedCount, Available int
 	StagedBytes            int64
-	Attention              []string
+	Attention, Deleting    []string
 	ReminderAt             time.Time
 }
 
 func (q *Queue) Dashboard(days int) (Dashboard, error) {
 	var d Dashboard
+	d.Deleting = q.Deleting()
 	// Avoid parsing a potentially large tree diff for every page load.
 	rows, err := q.catalog.db.Query("SELECT folder_key FROM candidates WHERE ready=1")
 	if err != nil {
@@ -32,6 +33,9 @@ func (q *Queue) Dashboard(days int) (Dashboard, error) {
 	}
 	if err = rows.Err(); err != nil {
 		return d, err
+	}
+	for _, folder := range d.Deleting {
+		delete(available, folded(folder))
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()

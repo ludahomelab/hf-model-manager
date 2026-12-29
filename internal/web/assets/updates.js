@@ -19,6 +19,9 @@ export function alerts(d) {
   tab.querySelector('.pill')?.remove()
   const total=d.Available+d.StagedCount
   if (total) tab.append(pill(total,'blue'))
+  if (d.Deleting?.length) {
+    box.append(link('Deletion incomplete. Keep clients closed and review Library — '+d.Deleting.join(', '),'/library','alert error'))
+  }
   if (d.Attention?.length) {
     box.append(link('Maintenance in progress. Keep these models closed and review Updates — '+d.Attention.join(', '),'/updates','alert error'))
   }

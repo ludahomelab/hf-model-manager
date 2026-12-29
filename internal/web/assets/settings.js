@@ -77,14 +77,14 @@ function apiKeys(d){
   const name=h('input',{placeholder:'For example, Library agent',required:true,maxlength:100,autocomplete:'off'})
   const scope=h('select',null,h('option',{value:'read'},'Read'),h('option',{value:'manage'},'Manage'))
   const swap=h('input',{type:'checkbox'})
-  const warning=h('div','notice',h('label','check',swap,'Allow swaps with this key'),
-    'This lets a script replace installed files. Only enable it if the script can confirm every client has unloaded the model.')
+  const warning=h('div','notice',h('label','check',swap,'Allow swaps and permanent deletion with this key'),
+    'This lets a script replace files or delete entire models. Only enable it if the script can confirm every client has unloaded the model.')
   warning.hidden=true
   scope.onchange=()=>{warning.hidden=scope.value!=='manage';swap.checked=false}
   const table=h('div','keyList')
   for(const k of d.Keys){
     table.append(h('div','between keyRow',
-      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swaps allowed','amber')),
+      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swap and delete','amber')),
         h('small',null,k.LastUsed?'Last used '+new Date(k.LastUsed).toLocaleString():'Never used')),
       button('Revoke',async()=>{
         if(!confirm('Revoke the key for '+k.Name+'? Any script using it will lose access.'))return

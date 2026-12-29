@@ -2,7 +2,7 @@
 
 Keep one copy of your Hugging Face models on a dedicated Unraid server. Use the browser to choose files, review space, download, verify and stage updates. Computers running LM Studio, MLX or llama.cpp-style runtimes open the same files over SMB. The server manages files and never runs model code.
 
-[Unraid template](unraid/my-hf-model-manager.xml) · [Settings screenshots](docs/review/milestone-8) · [Update walkthrough](docs/review/milestone-6) · [REST API](API.md)
+[Unraid template](unraid/my-hf-model-manager.xml) · [Settings screenshots](docs/review/milestone-8) · [Update walkthrough](docs/review/milestone-6) · [Delete walkthrough](docs/review/milestone-10) · [REST API](API.md) · [Hardware checks](TEST-CHECKLIST.md)
 
 **Before installing**, check that the [container package](https://github.com/ludahomelab/hf-model-manager/pkgs/container/hf-model-manager) is public and has the tag you want. The template uses `latest`. Publishing and visibility are separate [one-time setup steps for the maintainer](#publishing-the-image). A public repository alone does not make an image available.
 
@@ -71,7 +71,7 @@ Check **Downloads** for progress, pause, resume or cancellation. A fresh downloa
 
 ## 4. Open the share from clients
 
-**Delete models through HF Model Manager, never in Finder or Explorer. LM Studio cannot download into this read-only share.** Use the manager to download and update models. The app removes superseded files during confirmed swaps and can discard staged files. This release has no standalone button to delete an entire installed model. Do not work around that by giving clients write access.
+**Delete models through HF Model Manager, never in Finder or Explorer. LM Studio cannot download into this read-only share.** Keep client access read-only. See the [hardware checklist](TEST-CHECKLIST.md) for client and recovery tests.
 
 | Client | Steps |
 | --- | --- |
@@ -84,6 +84,7 @@ File names and folders depend on the chosen repository. Revision folders include
 
 ## Day-to-day operation
 
+- **Library → Delete model** also appears in the installed model’s details. Review the commit, every file and the total, including `.hfmm.json`. Unload the model on every client, disable automatic reloads and confirm. The app checks file contents first, which can take time on large models. It keeps unlisted items and removes the model folder only if empty. Deletion permanently removes the catalog restore entry. After an interruption keep clients closed, reopen Library and choose **Resume deletion**. Free space can lag until SMB readers close their files.
 - **Updates** checks the Hub against the catalog. Set a schedule in Settings or check manually. Pin a model to its installed commit or ignore one upstream revision. A staged update stays hidden until you approve a swap. Before confirming, unload the affected models on **every** client and turn off automatic reload. If maintenance is interrupted, keep clients closed and resume or roll back in Updates. A client holding an old SMB file open can delay the return of free space.
 - **Recovery** verifies files against their recorded digests. Scheduled verification starts off. Adjust the read limit if clients are busy. Repair downloads only missing or damaged files at the installed commit and stages them for a confirmed swap.
 - **Settings → Notifications** opens the ntfy and webhook controls. Prefer a LAN **IP address** for local services. Names ending in `.local` usually rely on multicast DNS and often fail inside a Docker bridge. HTTP on private addresses sends the ntfy token and message contents in clear text. Prefer HTTPS with a trusted certificate and a resolvable hostname. Public endpoints require HTTPS. Save and use **Send test**.
@@ -93,7 +94,7 @@ After a lost models pool, point `/models` at a new, empty exclusive share and ke
 
 ### API and HTTPS
 
-The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. Leave swap permission off unless the client can confirm shutdown on every machine. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
+The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. **Swap permission also allows permanent model deletion**, including for previously issued keys. Revoke and replace any such key that should lack deletion access. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
 
 HTTP exposes passwords, cookies and tokens to anyone observing the connection. Use a trusted reverse proxy such as SWAG or Nginx Proxy Manager for HTTPS.
 
@@ -117,8 +118,12 @@ The image starts with just enough time as root to clear supplementary groups and
 
 These steps are for the package maintainer. Installing an already public image needs no GitHub credentials.
 
-1. The [workflow](.github/workflows/publish.yml) runs only through **Actions → Publish container → Run workflow** or a pushed `v*` tag. It uses the repository's built-in `GITHUB_TOKEN` with package write permission. Normal pushes, merges and PRs do not publish.
-2. A manual build publishes `manual-<run-number>` and `sha-<short-commit>`. A version tag such as `v1.2.3` publishes `v1.2.3`, `1.2.3`, `sha-<short-commit>` and `latest`. Only a tag push updates `latest`. For the first release, push a version tag or point the template's Repository field at a published manual tag.
+1. In the GitHub repository open **Releases → Draft a new release → Choose a tag**. For a new build enter an unused version such as `v0.1.0`, choose **Create new tag** and select **main** as **Target**. Check that the reviewed commit and [workflow](.github/workflows/publish.yml) are on that branch. To describe an already published image, choose its existing tag instead.
+2. Enter a title and notes, then **Publish release**. Open **Actions → Publish container** and check for a successful **push** run on the new tag and the correct commit. A fresh `v0.1.0` tag push publishes `v0.1.0`, `0.1.0`, `sha-<short-commit>` and `latest`. Every matching tag push, even a prerelease version, moves `latest`.
 3. **The first GHCR package defaults to private even for a public repository.** In GitHub open the account's **Packages → hf-model-manager → Package settings → Danger Zone → Change visibility → Public**. Confirm the package name and the warning. [Making it public is irreversible](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility). Unraid can then pull the public package anonymously.
+
+**Which event builds the image?** GitHub documents [creating a new tag in Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository#creating-a-release), [tag push triggers](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push) and [push events that create a ref](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push). The expected trigger is creation of the new tag. Publishing against an existing tag does not push it again. The docs do not explicitly guarantee a separate push event for every release editor path. Verify the run and package tags before installing.
+
+If there is no run, use **Actions → Publish container → Run workflow**, check the source ref and confirm **Run workflow**. Point the Unraid Repository field at that run’s `manual-<run-number>` or `sha-<short-commit>` tag. Manual builds leave `latest` untouched. For a missing version build, check workflow permissions and tag rules before creating a fresh version. Never move an existing release tag. The workflow uses GitHub’s built-in `GITHUB_TOKEN` with package write permission. PRs and ordinary branch pushes do not publish.
 
 For a local build from the repository root, use `docker build -t hf-model-manager:local .` on amd64. The multi-stage build uses Go 1.26.12 with CGO disabled. The scratch runtime contains the static binary with embedded time zone data and a CA certificate bundle. There is no recurring Docker healthcheck or idle browser polling. Check the container state, logs and the UI when diagnosing a problem.

@@ -1,3 +1,4 @@
+import {deleteButton} from './delete.js'
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,technical,fileRow} from './ui.js'
 
 function summary(page) {
@@ -147,7 +148,7 @@ export async function model(params) {
   if(!choices.length) raw.open=true
   groups.append(raw,modelCard(page.ID))
   editor.append(link([icon('back'),adding?'Library':'Search models'],'/'+tab,'back'),
-    h('div','between modelhead',row(badge(r.Repo.split('/')[0]),h('h1',null,r.Repo)),revisionPicker(page)),
+    h('div','between modelhead',row(badge(r.Repo.split('/')[0]),h('h1',null,r.Repo)),row(revisionPicker(page),page.InstalledFolder && deleteButton(page.InstalledFolder))),
     summary(page),h('div','split',groups,summaryPanel))
   update()
   main.replaceChildren(editor)

@@ -1,3 +1,4 @@
+import {deleteButton} from './delete.js'
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
 import {updates,showStorage} from './updates.js'
 import {recovery,restore,notifications} from './recovery.js'
@@ -126,13 +127,16 @@ function library(data,attention) {
     const r=v.Revision
     const files=h('details','files',h('summary',null,icon('right'),'View '+count(v.Files.length,'file')))
     files.ontoggle=()=>{if(files.open && files.childElementCount===1) files.append(h('div','sub commit','Commit',h('code',null,r.SHA)),...v.Files.map(fileRow))}
+    const deleting=data.Deleting?.includes(v.Folder)
     const blocked=attention?.includes(v.Folder)
-    main.append(h('article','panel libraryItem'+(blocked?' inconsistent':''),
+    main.append(h('article','panel libraryItem'+(blocked||deleting?' inconsistent':''),
       h('div','between',row(badge(r.Repo.split('/')[0]),h('div','break',
         h('h3',null,r.Repo),h('div','sub',icon('branch'),r.Ref,h('code',{title:r.SHA},r.SHA.slice(0,12))))),
         h('strong','amount',size(total(v.Files)))),
       h('div','sub path',icon('folder'),m.Path+'/'+v.Folder),
-      blocked?link('Maintenance required · Keep this model closed','/updates','message error'):h('div','libraryActions',files,link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small'))))
+      deleting && h('div','message error','Deletion incomplete. Keep all clients closed until deletion finishes.'),
+      blocked?link('Maintenance required · Keep this model closed','/updates','message error'):h('div','libraryActions',files,
+        h('div','row',deleteButton(v.Folder,deleting),!deleting&&link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small')))))
   }
 }
 

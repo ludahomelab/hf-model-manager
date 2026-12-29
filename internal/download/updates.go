@@ -37,7 +37,7 @@ type TrackedModel struct {
 func (c *Catalog) Tracked() ([]TrackedModel, error) {
 	rows, err := c.db.Query(`SELECT m.folder,m.manifest,m.pinned,m.tracked_ref='',coalesce(m.ignored_sha,''),c.result
  FROM models m LEFT JOIN candidates c USING(folder_key)
- WHERE json_extract(CAST(m.manifest AS TEXT),'$.Library')=coalesce((SELECT library FROM pairing),json_extract(CAST(m.manifest AS TEXT),'$.Library')) ORDER BY m.folder`)
+ WHERE NOT EXISTS(SELECT 1 FROM deletions d WHERE d.folder_key=m.folder_key AND d.completed IS NULL) AND json_extract(CAST(m.manifest AS TEXT),'$.Library')=coalesce((SELECT library FROM pairing),json_extract(CAST(m.manifest AS TEXT),'$.Library')) ORDER BY m.folder`)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +74,10 @@ func (c *Catalog) record(v TrackedModel, result *Candidate) error {
 		var raw []byte
 		var pinned bool
 		var ignored string
-		if err := tx.QueryRow("SELECT manifest,pinned,coalesce(ignored_sha,'') FROM models WHERE folder_key=?", key).Scan(&raw, &pinned, &ignored); err != nil {
+		if err := tx.QueryRow("SELECT manifest,pinned,coalesce(ignored_sha,'') FROM models WHERE folder_key=? AND NOT EXISTS(SELECT 1 FROM deletions d WHERE d.folder_key=models.folder_key AND completed IS NULL)", key).Scan(&raw, &pinned, &ignored); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
 			return err
 		}
 		var paired string
@@ -122,7 +125,7 @@ func (q *Queue) Policy(folder, installed, action, sha string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	key := folded(folder)
-	if q.closed || q.planning[key] {
+	if q.closed || q.planning[key] || q.deleting[key] != "" {
 		return ErrState
 	}
 	return q.catalog.write(func(tx *sql.Tx) error {
