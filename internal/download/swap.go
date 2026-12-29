@@ -277,7 +277,7 @@ func (q *Queue) moveFile(m move, reverse bool) error {
 	}
 	defer f.Close()
 	if !m.backup {
-		mode := os.FileMode(0664)
+		mode := q.publishMode
 		if reverse {
 			mode = 0600
 		}

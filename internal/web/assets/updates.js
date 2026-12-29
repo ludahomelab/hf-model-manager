@@ -1,4 +1,4 @@
-import {h,icon,main,api,button,row,muted,pill,link,title,heading,size,count,badge,technical,errorBox,empty} from './ui.js'
+import {scheduledTime,h,icon,main,api,button,row,muted,pill,link,title,heading,size,count,badge,technical,errorBox,empty} from './ui.js'
 
 const time = stamp=>new Date(stamp).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'})
 const commit = sha=>h('code',{title:sha},sha.slice(0,10))
@@ -62,7 +62,7 @@ async function review(models,action,label) {
   checked.onchange=()=>{confirm.disabled=!checked.checked}
   const dialog=h('dialog',{'aria-labelledby':'swapTitle'},
     h('h2',{id:'swapTitle'},label),
-    h('div','notice','Unload or close the affected models in LM Studio, llama.cpp, Strata and MLX on every machine first. Stop automatic reloads and keep the models closed until maintenance finishes.'),
+    h('div','notice','Unload or close the affected models in LM Studio, MLX and llama.cpp-style runtimes on every machine first. Stop automatic reloads and keep the models closed until maintenance finishes.'),
     h('div','affected',ticket.Models.map(m=>h('section',null,h('h3',null,m.Folder),
       m.Repair?row(pill(m.Adopt?'Repair and adopt':'Repair','amber'),commit(m.Revision.SHA)):row(commit(m.Revision.SHA),'→',commit(m.Candidate.SHA)),
       m.Candidate.Changes?.length?diff(m.Candidate.Changes):null,muted('Library manifest · .hfmm.json')))),
@@ -183,7 +183,7 @@ export async function updates(results=[],notice='') {
       button('Discard all staged',()=>discard(staged),'button small danger')
     ]:muted(d.Attention?.length?'Resolve maintenance below before using these models.':'Stage changes first. Swaps always need your approval.')))
   const last=Date.parse(s.Last)>0?'Last checked '+time(s.Last):'No checks yet'
-  const upcoming=s.Enabled?' · Next check '+time(s.Next):''
+  const upcoming=s.Enabled?' · Next check '+scheduledTime(s.Next,s.Zone):''
   main.replaceChildren(h('div','between pagehead',heading('Updates',last+upcoming),checking),summary,schedule(s))
   if (notice) main.append(h('div','message success',notice))
   if (s.Problem && Date.parse(s.Cooldown)>Date.now()) main.append(h('div','notice',s.Problem+' Try again after '+time(s.Cooldown)+'.'))

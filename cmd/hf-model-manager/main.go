@@ -18,9 +18,22 @@ import (
 )
 
 func main() {
+	var mask int
+	if len(os.Args) > 1 && os.Args[1] == "container" {
+		var err error
+		mask, err = startContainer()
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	} else {
+		// Capture the inherited mask before starting any workers.
+		mask = syscall.Umask(0077)
+		syscall.Umask(mask)
+	}
 	port := flag.Int("port", 18473, "HTTP port")
 	host := flag.String("bind", "", "listen address (default all interfaces)")
-	allowedHosts := flag.String("allowed-hosts", "", "additional trusted hostnames, separated by commas (e.g. tower,tower.local)")
+	allowedHosts := flag.String("allowed-hosts", os.Getenv("ALLOWED_HOSTS"), "additional trusted hostnames, separated by commas (e.g. tower,tower.local)")
 	data := flag.String("data", "/data", "private appdata mount")
 	models := flag.String("models", "/models", "models mount")
 	margin := flag.Int64("margin", download.DefaultMargin, "free space to retain in bytes")
@@ -28,7 +41,7 @@ func main() {
 	if *port < 1 || *port > 65535 || *margin < 0 {
 		log.Fatal("Check the port and storage margin.")
 	}
-	manager := download.NewRuntime(*data, *models, download.Options{Margin: *margin})
+	manager := download.NewRuntime(*data, *models, download.Options{Margin: *margin, Umask: os.FileMode(mask)})
 	defer manager.Close()
 	handler, err := web.NewServer(manager, *allowedHosts, *host, *port)
 	if err != nil {

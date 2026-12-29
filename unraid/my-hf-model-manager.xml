@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>hf-model-manager</Name>
+  <Repository>ghcr.io/ludahomelab/hf-model-manager:latest</Repository>
+  <Registry>https://github.com/ludahomelab/hf-model-manager/pkgs/container/hf-model-manager</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/ludahomelab/hf-model-manager/issues</Support>
+  <Project>https://github.com/ludahomelab/hf-model-manager</Project>
+  <Overview>Download, verify and update Hugging Face models on a dedicated SSD share. Keep appdata on a different pool. Restrict access during setup and set a password in Settings.</Overview>
+  <Category>Downloaders: AI:</Category>
+  <WebUI>http://[IP]:[PORT:18473]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/ludahomelab/hf-model-manager/main/unraid/my-hf-model-manager.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/ludahomelab/hf-model-manager/main/unraid/icon.png</Icon>
+  <Config Name="Web interface" Target="18473" Default="18473" Mode="tcp" Description="HTTP port for the browser and REST API. Change only the host port if it is in use." Type="Port" Display="always" Required="true" Mask="false">18473</Config>
+  <Config Name="Models" Target="/models" Default="/mnt/user/models" Mode="rw" Description="Existing exclusive models share on the SSD pool. Give this container write access and SMB clients read-only access." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/models</Config>
+  <Config Name="Private appdata" Target="/data" Default="/mnt/user/appdata/hf-model-manager" Mode="rw" Description="Private catalog, credentials and settings. Use a separate pool from models and keep this folder off SMB." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/hf-model-manager</Config>
+  <Config Name="Time zone" Target="TZ" Default="Etc/UTC" Mode="" Description="Set your own IANA time zone for update and verification schedules. The default uses UTC." Type="Variable" Display="always" Required="true" Mask="false">Etc/UTC</Config>
+  <Config Name="User ID" Target="PUID" Default="99" Mode="" Description="Non-root user ID for the app and its files. Default 99 is nobody. Both paths must be writable." Type="Variable" Display="always" Required="true" Mask="false">99</Config>
+  <Config Name="Group ID" Target="PGID" Default="100" Mode="" Description="Non-root group ID for the app and its files. Default 100 is users." Type="Variable" Display="always" Required="true" Mask="false">100</Config>
+  <Config Name="File creation mask" Target="UMASK" Default="0002" Mode="" Description="Octal permission mask from 0000 to 0077. Default 0002 allows group writes. Keep SMB clients read-only." Type="Variable" Display="always" Required="true" Mask="false">0002</Config>
+  <Config Name="Allowed hostnames" Target="ALLOWED_HOSTS" Default="" Mode="" Description="Optional comma-separated server or reverse proxy names without ports or schemes. IP addresses and localhost already work." Type="Variable" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Reset web password" Target="RESET_PASSWORD" Default="" Mode="" Description="Recovery only. Restrict network access first. Set to 1 and restart to clear the password once. Set a new password, clear this value and restart." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

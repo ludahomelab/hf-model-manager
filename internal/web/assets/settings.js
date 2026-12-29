@@ -74,7 +74,7 @@ function security(d){
 }
 
 function apiKeys(d){
-  const name=h('input',{placeholder:'For example, Hermes',required:true,maxlength:100,autocomplete:'off'})
+  const name=h('input',{placeholder:'For example, Library agent',required:true,maxlength:100,autocomplete:'off'})
   const scope=h('select',null,h('option',{value:'read'},'Read'),h('option',{value:'manage'},'Manage'))
   const swap=h('input',{type:'checkbox'})
   const warning=h('div','notice',h('label','check',swap,'Allow swaps with this key'),
@@ -94,7 +94,7 @@ function apiKeys(d){
   }
   return [
     panel(h('div','between',h('h2',null,'API keys'),pill(d.Keys.length+' active')),
-      h('p',null,'Use a separate key for each script. Send it as a Bearer token to /api/v1 over HTTPS.'),
+      h('p',null,'Use a separate key for each script. On a trusted LAN, send it as a Bearer token to http://<unraid-ip>:18473/api/v1. HTTP sends keys in clear text. For HTTPS, use a reverse proxy.'),
       d.Keys.length?table:h('p',null,'No keys have been created.')),
     panel(h('h2',null,'Create a key'),
       h('div','fieldRow',field('Name',name),field('Scope',scope)),

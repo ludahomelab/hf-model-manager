@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"sync"
 	"time"
-	_ "time/tzdata"
 
 	"github.com/ludahomelab/hf-model-manager/internal/hub"
 )
@@ -124,7 +123,7 @@ func (t *Tracker) Status() CheckStatus {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	s := t.status
-	s.Zone = time.Now().Format("MST")
+	s.Zone = time.Local.String()
 	return s
 }
 

@@ -1,12 +1,13 @@
 # HF Model Manager REST API v1
 
-Use `/api/v1` from Hermes or a server-side script. The browser uses private `/ui` handlers. API clients need a separate API key even when the browser has no password.
+Use `/api/v1` from an AI agent or a server-side script. The browser uses private `/ui` handlers. API clients need a separate API key even when the browser has no password.
 
 ## Connect safely
 
 1. Restrict network access and set the web password in **Settings → Password and token** before creating keys. Anyone with UI access can create a Manage key. Test and save a Hugging Face read token here if private or gated repositories are needed. The server supplies it to the Hub.
 2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap permission and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
-3. Use HTTPS through a trusted reverse proxy preserving the original Host. The built-in HTTP listener defaults to port 18473. Use an IP literal, localhost or a name configured with `-allowed-hosts`. Keep authorization headers and request bodies out of logs.
+3. On a trusted LAN, an AI agent uses `http://<unraid-ip>:18473/api/v1`. The app serves plain HTTP, which exposes keys and data to anyone able to observe the connection. Keep authorization headers and request bodies out of logs.
+4. For HTTPS, use a reverse proxy such as SWAG or Nginx Proxy Manager. Forward to the HTTP listener, preserve the public Host and Origin, and put the proxy hostname in `ALLOWED_HOSTS` without a scheme or port. All browser clients behind that proxy share one login lockout. Use the HTTPS base URL when connecting through it.
 
 | Key | Allowed operations |
 | --- | --- |
@@ -18,10 +19,10 @@ A Manage key can use the saved account's Hub access. Protect it accordingly. Dis
 
 ### curl setup
 
-The examples use Bash, curl 7.82 or later and jq. Set the base to your server. Read the key silently or supply `HFMM_KEY` from your agent's secret store. Keep shell tracing off. The helper passes the header over standard input to keep the key out of curl arguments.
+The examples use Bash, curl 7.82 or later and jq. Replace the example IP with the Unraid server address. Read the key silently or supply `HFMM_KEY` from your agent's secret store. Keep shell tracing off. The helper passes the header over standard input to keep the key out of curl arguments.
 
 ```bash
-HFMM_BASE=https://models.home.arpa/api/v1
+HFMM_BASE=http://192.0.2.10:18473/api/v1
 read -rs -p 'HF Model Manager key: ' HFMM_KEY
 printf '\n'
 hfmm_curl() {
@@ -162,7 +163,7 @@ Use the exact `Folder` and `Candidate.ID` from a current, eligible update row. R
 
 ### POST /updates/swap
 
-**Requires Manage with the separate swap permission.** Review the affected files, folder and target commit. First confirm that everyone has unloaded the model or closed LM Studio, llama.cpp, Strata and MLX on every machine. Only then send the staged job ID and explicit confirmation.
+**Requires Manage with the separate swap permission.** Review the affected files, folder and target commit. First confirm that everyone has unloaded the model or closed LM Studio, MLX and llama.cpp-style runtimes on every machine. Only then send the staged job ID and explicit confirmation.
 
 ```bash
 hfmm_curl "$HFMM_BASE/updates/swap" --json '{"ID":"staged-job-id","ClientsClosed":true}'
@@ -170,7 +171,7 @@ hfmm_curl "$HFMM_BASE/updates/swap" --json '{"ID":"staged-job-id","ClientsClosed
 
 Only one staged update can be swapped per call. Returns `ID`, `Folder` and `DelayedSpace`. Open SMB handles can delay reclamation. After a conflict or interruption inspect Updates in the UI before reopening any clients.
 
-## Hermes example — check, stage one and report
+## AI agent example — check, stage one and report
 
 Use a dedicated Manage key with swaps disabled and the helper above. Run only when authorized to stage the first eligible update. This example waits up to about five minutes for active staging before reporting the latest state. It never confirms a swap.
 

@@ -1,3 +1,14 @@
+// Render the instant in the scheduler's zone even on remote clients.
+export function scheduledTime(stamp,zone) {
+  const d=new Date(stamp)
+  try {
+    return d.toLocaleString(undefined,{timeZone:zone,dateStyle:'medium',timeStyle:'short'})+' '+zone
+  } catch {
+    // Some browsers lack newer IANA names. Keep the server's UTC offset.
+    return stamp+' ('+zone+')'
+  }
+}
+
 // Text nodes only for Hub and filesystem content, including model cards.
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag)
