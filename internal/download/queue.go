@@ -675,15 +675,15 @@ func (q *Queue) cleanup(e *entry) error {
 		if it.Published || it.Owner.Inode == 0 {
 			continue
 		}
-		if err := q.remove(e.ID, i, it); err != nil {
+		var expected *deleteContent
+		if !e.StagedAt.IsZero() {
+			expected = &deleteContent{payload: it.File}
+		}
+		if err := q.cleanupOwned(path.Dir(it.partPath()), partName(e.ID, i), it.Owner, expected); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (q *Queue) remove(id string, i int, it Item) error {
-	return q.unlinkOwned(path.Dir(it.partPath()), partName(id, i), it.Owner)
 }
 
 // Progress contains only display fields. No file lists or ownership data

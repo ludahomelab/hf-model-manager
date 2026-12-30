@@ -4,12 +4,18 @@
 
 **Upgrade note.** Schema v7 retains existing key scopes and swap permissions. Every existing key has deletion disabled. New Manage keys have separate, unchecked **Allow swaps** and **Allow delete** options. Replace a key only if the client needs a different permission set. Both delete endpoints require the new opt-in.
 
+## PR #11 second review
+
+- Preview is read-only for ordinary deletion, changed quarantines and conflicts. A restore-only plan shows both paths and requires its own matching confirmation with clients closed. Confirmation rechecks the observed bytes, metadata, directory and storage before a no-replace rename. No cursor advance or other deletion occurs. The same delete permission remains mandatory.
+- Cleanup now verifies known digests on both sides of rename for backups and completed stages. Arbitrary partial and temporary files use a pinned SHA-256 comparison. Keep the app as sole writer and SMB read-only. The final pathname race and conservative interrupted-cleanup policy still apply.
+- Go 1.26.12 passed the full regular and race suites, vet, build, JavaScript syntax and whitespace checks. Focused tests cover unchanged journal snapshots and paths across queue and REST preview, stale approvals, explicit restore-only confirmation, replay, occupied originals and equal-size edits with reset mtime. Loopback and local Docker smoke checks served the UI and refused unavailable storage with 503. Separate tmpfs appdata and a writable disposable models bind returned 401 for anonymous API access. No blocked domains or unresolved test failures. Next step is independent review.
+
 ## PR #11 independent review follow-up
 
 - Confirmed ~/.local/bin/go 1.26.12. Full tests, race suite, vet, build and whitespace checks passed. Regressions cover equal-size edits with mtime reset, manifest tampering, restart with changed size, bytes or identity, occupied originals and interrupted cleanup. Loopback and Docker served the UI and refused unavailable storage (503) without writing. The local Docker build used build-ca. Separate tmpfs appdata and a writable models bind started cleanly and rejected unauthenticated API requests (401). No unresolved failures or blocked domains. Next step is independent review.
 
 - A same-size edit with restored mtime can hide behind the rename-induced ctime change. Before checkpointing, verify the pinned quarantined payload against its catalog digest or compare exact manifest bytes, then recheck the descriptor and pathname. Budget another full read of each payload.
-- Resume review checks the recorded directory and the pending hidden file, including bytes when a checkpoint is missing. Changed regular files are restored without replacement. An occupied original preserves both and reports a conflict. Every cursor advance checks storage again.
+- Resume review checks the recorded directory and the pending hidden file, including bytes when a checkpoint is missing. Restoration of changed regular files now requires the separate confirmation described above. An occupied original preserves both and reports a conflict. Every cursor advance checks storage again.
 - Swap backup, discarded and cancelled part, and temporary manifest cleanup cannot establish a trusted post-crash baseline. Preserve preexisting hidden cleanup files for manual inspection. Keep the app as sole writer with read-only SMB access. The final pathname race remains. See [the deletion design](DESIGN.md) for recovery steps.
 
 ## Milestone 10.1 checks and findings

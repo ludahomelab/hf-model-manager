@@ -1,6 +1,7 @@
 package download
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -577,10 +578,12 @@ func TestReconcileChangedQuarantine(t *testing.T) {
 				}
 			}
 			q := queue(t, reopen(t, root, s.l.id), s.c, full)
-			_, err := q.PreviewDelete(deleteFolder)
-			if !errors.Is(err, ErrDeleteChanged) {
-				t.Fatal(err)
+			before := deletionSnapshot(t, s.c.db)
+			plan, err := q.PreviewDelete(deleteFolder)
+			if before != deletionSnapshot(t, s.c.db) {
+				t.Fatal("preview wrote deletion journal")
 			}
+			content(t, hidden, edited)
 			if mode == "occupied" {
 				if !errors.Is(err, ErrQuarantineConflict) {
 					t.Fatal(err)
@@ -588,8 +591,26 @@ func TestReconcileChangedQuarantine(t *testing.T) {
 				content(t, original, "occupied")
 				content(t, hidden, edited)
 			} else {
-				if !errors.Is(err, ErrQuarantineRestored) {
+				missing(t, original)
+				if err != nil || plan.Recovery == nil || plan.Recovery.Original != p.Files[0].Path || filepath.Join(root, plan.Recovery.Hidden) != hidden {
+					t.Fatal(plan, err)
+				}
+				if _, err = q.DeleteModel(plan); !errors.Is(err, ErrDeleteChanged) {
+					t.Fatal("accepted recovery as delete", err)
+				}
+				if mode == "size" {
+					edited = editAndResetTime(t, hidden)
+					if err = q.RestoreQuarantine(plan); !errors.Is(err, ErrDeleteChanged) {
+						t.Fatal("accepted stale approval", err)
+					}
+					missing(t, original)
+					plan = reviewDelete(t, q)
+				}
+				if err = q.RestoreQuarantine(plan); err != nil {
 					t.Fatal(err)
+				}
+				if before != deletionSnapshot(t, s.c.db) {
+					t.Fatal("restoration advanced journal")
 				}
 				content(t, original, edited)
 				missing(t, hidden)
@@ -620,4 +641,76 @@ func TestCleanupRestoreOccupied(t *testing.T) {
 	}
 	content(t, original, "occupied")
 	content(t, hidden, "edited during cleanup")
+}
+
+func deletionSnapshot(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var raw string
+	if err := db.QueryRow("SELECT hex(journal)||':'||next||':'||hex(quarantine)||':'||ifnull(completed,'pending') FROM deletions").Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+func FixtureDeletionSnapshot(t *testing.T, r *Runtime) string {
+	return deletionSnapshot(t, r.catalog.db)
+}
+func FixtureStopQuarantine(t *testing.T, r *Runtime) {
+	mustExec(t, r.catalog, "CREATE TRIGGER stop BEFORE UPDATE OF quarantine ON deletions WHEN OLD.quarantine IS NOT NULL BEGIN SELECT RAISE(ABORT,'stop'); END")
+}
+
+func TestCleanupRestoredMtime(t *testing.T) {
+	for _, suffix := range []string{".old", ".part"} {
+		t.Run(suffix, func(t *testing.T) {
+			s := stageSetup(t)
+			id := s.stage(t, deleteFolder)
+			var file, edited string
+			s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+				if filepath.Ext(from) == suffix && filepath.Ext(to) == ".remove" {
+					file = filepath.Join(s.l.dir.Name(), deleteFolder, from)
+					st, e := os.Stat(file)
+					if e != nil {
+						return e
+					}
+					raw, e := os.ReadFile(file)
+					if e != nil {
+						return e
+					}
+					raw[0] ^= 1
+					edited = string(raw)
+					if e = os.WriteFile(file, raw, 0600); e != nil {
+						return e
+					}
+					if e = os.Chtimes(file, st.ModTime(), st.ModTime()); e != nil {
+						return e
+					}
+				}
+				return unix.Renameat2(a, from, b, to, flags)
+			}
+			var err error
+			if suffix == ".old" {
+				_, err = s.q.swap(id, false)
+			} else {
+				err = s.q.Discard(id)
+			}
+			if !errors.Is(err, ErrConflict) || edited == "" {
+				t.Fatal(err)
+			}
+			content(t, file, edited)
+		})
+	}
+}
+
+func TestPartialCleanupRestoredMtime(t *testing.T) {
+	s := installedForDelete(t)
+	p := reviewDelete(t, s.q)
+	file := filepath.Join(s.l.dir.Name(), p.Files[0].Path)
+	var edited string
+	s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+		edited = editAndResetTime(t, file)
+		return unix.Renameat2(a, from, b, to, flags)
+	}
+	if err := s.q.unlinkOwned(deleteFolder, filepath.Base(file), p.journal.Owners[0]); !errors.Is(err, ErrConflict) || edited == "" {
+		t.Fatal(err)
+	}
+	content(t, file, edited)
 }

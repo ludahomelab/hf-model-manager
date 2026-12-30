@@ -174,26 +174,34 @@ Only one staged update can be swapped per call. Returns `ID`, `Folder` and `Dela
 
 ### POST /models/delete/preview
 
-**Both delete endpoints require Manage with Allow delete.** Read and all Manage keys without that opt-in, including swap-only keys, receive 403. Use the exact `Folder` from `GET /models`. A first preview only reviews the installation. During an interrupted deletion, preview also checks any quarantined file. If it changed, the server tries to restore it without overwriting an existing path and returns 409. Keep clients closed and inspect the original and any hidden `.hfmm-*.remove` file before retrying.
+**Both delete endpoints require Manage with Allow delete.** Read and all Manage keys without that opt-in, including swap-only keys, receive 403. Use the exact `Folder` from `GET /models`. Preview is read-only, including after interruption. It never restores or removes a path or advances the deletion journal. If both the hidden and original names are occupied, the server returns 409 and preserves both. Keep clients closed and inspect both entries on the server.
 
 ```bash
 review=$(hfmm_curl "$HFMM_BASE/models/delete/preview" --json '{"Folder":"org/model"}')
-jq '{Folder, SHA, Files, Bytes, Unknown, Resume}' <<<"$review"
+jq '{Folder, SHA, Files, Bytes, Unknown, Resume, Recovery}' <<<"$review"
 ```
 
-Check the installed commit, remaining `Files[]` (`Path` relative to the library and `Size` in bytes), total `Bytes` including the manifest, and retained `Unknown` items. Unmanaged directories are listed as a unit. `Resume` means a previous deletion is incomplete. Keep clients closed. The response also includes an opaque `Token`. It expires after 30 minutes or earlier on cache eviction or restart. A browser review cannot authorize an API call.
+**If `Recovery` is present, stop the deletion workflow.** Review `Recovery.Hidden` and `Recovery.Original` with the operator. This token can only move the changed file back to its original name. No model files will be deleted. Otherwise check the installed commit, remaining `Files[]` (`Path` relative to the library and `Size` in bytes), total `Bytes` including the manifest, and retained `Unknown` items. Unmanaged directories are listed as a unit. `Resume` means a previous deletion is incomplete. Keep clients closed. The response also includes an opaque `Token`. It expires after 30 minutes or earlier on cache eviction or restart. A browser review cannot authorize an API call.
 
 ### POST /models/delete
 
-This permanently drops the install and its catalog restore entry. Obtain human approval of the preview. Unload the model in LM Studio, MLX and llama.cpp-style runtimes on **every client**, stop automatic reloads and only then send the single-use token.
+For an ordinary deletion this permanently drops the install and its catalog restore entry. Obtain human approval for the specific action in the preview. Unload the model in LM Studio, MLX and llama.cpp-style runtimes on **every client**, stop automatic reloads and only then send the single-use token.
 
 ```bash
-request=$(jq -ce '{Token, ClientsClosed:true}' <<<"$review")
+request=$(jq -ce 'select(.Recovery == null) | {Token, ClientsClosed:true}' <<<"$review")
 hfmm_curl "$HFMM_BASE/models/delete" --json "$request"
 unset review request
 ```
 
-The server rechecks the review, including file identities and digests. A successful response contains `Folder`, the actual retained `Unknown` paths and `DelayedSpace`. Use `Mount.Available` from a fresh `GET /models` for capacity. Open SMB files can delay reclamation. For 409 resolve the reported conflict first. Finish or cancel jobs, discard staged work or complete interrupted swaps in the UI. After an interruption get a fresh preview, review the remaining files and confirm again. Never retry a destructive action automatically.
+For a **restore-only** preview, after separate human approval and client shutdown, send the following request instead. The server rechecks storage, both paths, file identity, metadata and contents. It returns `Restored` with the original path and leaves deletion paused. Back up the restored file and inspect the installation before any further action. An action mismatch is rejected. Never reuse a token.
+
+```bash
+request=$(jq -ce 'select(.Recovery != null) | {Token, ClientsClosed:true, RestoreOnly:true}' <<<"$review")
+hfmm_curl "$HFMM_BASE/models/delete" --json "$request"
+unset review request
+```
+
+For deletion the server rechecks the review, including file identities and digests. A successful response contains `Folder`, the actual retained `Unknown` paths and `DelayedSpace`. Use `Mount.Available` from a fresh `GET /models` for capacity. Open SMB files can delay reclamation. For 409 resolve the reported conflict first. Finish or cancel jobs, discard staged work or complete interrupted swaps in the UI. After an interruption get a fresh preview, review the remaining files and confirm again. Never retry a destructive action automatically.
 
 ## AI agent example — check, stage one and report
 

@@ -46,7 +46,15 @@ type DeleteFile struct {
 	Path string
 	Size int64
 }
+type QuarantineRecovery struct {
+	Original, Hidden string
+	owner            Identity
+	stamp            fileStamp
+	digest           string
+}
+
 type DeletePlan struct {
+	Recovery    *QuarantineRecovery `json:",omitempty"`
 	Folder, SHA string
 	Files       []DeleteFile
 	Bytes       int64
@@ -239,6 +247,9 @@ func (q *Queue) deletePlan(folder string) (DeletePlan, *Manifest, error) {
 			if e != nil {
 				return p, nil, e
 			}
+			if p.Recovery != nil {
+				return p, m, nil
+			}
 			if moved {
 				p.moved = true
 				j.Stamps[i] = st
@@ -396,6 +407,9 @@ func (q *Queue) scanRemaining(m Manifest, p *DeletePlan, cleanup bool) ([]string
 // before making the first change. No background retries or automatic resume.
 func (q *Queue) DeleteModel(review DeletePlan) (DeleteResult, error) {
 	result := DeleteResult{Folder: review.Folder}
+	if review.Recovery != nil {
+		return result, ErrDeleteChanged
+	}
 	if err := q.claimDelete(review.Folder); err != nil {
 		return result, err
 	}
@@ -611,26 +625,77 @@ func (q *Queue) reconcileHidden(p *DeletePlan, dest string, c deleteContent) (fi
 	if err = unix.Fstatat(fd, name, &entry, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, os.ErrNotExist) {
 		return zero, false, errors.Join(ErrQuarantineConflict, ErrDeleteChanged, err)
 	}
-	restore := func(cause error) (fileStamp, bool, error) {
-		return zero, false, q.restoreChanged(dir, name, hidden, cause)
-	}
-	id := p.journal.Owners[p.next]
-	f, err := owned(dir, hidden, id, unix.O_RDONLY)
+	f, err := openRegular(dir, hidden, unix.O_RDONLY)
 	if err != nil {
-		return restore(err)
+		return zero, false, err
 	}
 	defer f.Close()
+	id, err := identity(f)
+	if err != nil {
+		return zero, false, err
+	}
 	got, err := stamp(f)
 	if err != nil {
 		return zero, false, err
 	}
 	want := p.journal.Stamps[p.next]
 	want.Changed = got.Changed
-	if got != want || p.pending.After != nil && got != *p.pending.After {
-		return restore(ErrConflict)
+	if id == p.journal.Owners[p.next] && got == want && (p.pending.After == nil || got == *p.pending.After) {
+		err = c.verifyHidden(dir, f, hidden, id, got)
+		if err == nil {
+			return got, true, q.lib.check()
+		}
+		if !errors.Is(err, ErrDigest) && !errors.Is(err, ErrConflict) {
+			return zero, false, err
+		}
 	}
-	if err = c.verifyHidden(dir, f, hidden, id, got); err != nil {
-		return restore(err)
+	observed, err := observedContent(dir, f, hidden, id, got)
+	if err != nil {
+		return zero, false, err
 	}
-	return got, true, q.lib.check()
+	p.Recovery = &QuarantineRecovery{Original: dest, Hidden: path.Join(path.Dir(dest), hidden), owner: id, stamp: got, digest: observed.payload.Hash}
+	return zero, false, q.lib.check()
+}
+
+// RestoreQuarantine consumes a restore-only approval. Rebuild the observation
+// under the folder claim, including the digest of the changed file.
+func (q *Queue) RestoreQuarantine(review DeletePlan) error {
+	if review.Recovery == nil {
+		return ErrDeleteChanged
+	}
+	if err := q.claimDelete(review.Folder); err != nil {
+		return err
+	}
+	defer q.releaseClaim(review.Folder)
+	p, _, err := q.deletePlan(review.Folder)
+	if err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(p, review) {
+		return ErrDeleteChanged
+	}
+	recovery := p.Recovery
+	dir, err := q.lib.parent(recovery.Original, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	st, err := statFD(fd)
+	if err != nil {
+		return err
+	}
+	if p.journal.Dirs[path.Dir(recovery.Original)] != (Identity{st.Ino, st.Btime}) {
+		return ErrDeleteChanged
+	}
+	if err = q.lib.check(); err != nil {
+		return err
+	}
+	if err = checkName(dir, p.pending.name(), recovery.owner, recovery.stamp); err != nil {
+		return errors.Join(ErrDeleteChanged, err)
+	}
+	if err = unix.Renameat2(fd, p.pending.name(), fd, path.Base(recovery.Original), unix.RENAME_NOREPLACE); err != nil {
+		return errors.Join(ErrQuarantineConflict, err)
+	}
+	return dir.Sync()
 }

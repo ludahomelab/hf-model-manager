@@ -9,6 +9,13 @@ function retained(paths) {
 }
 
 function result(data) {
+  if(data.Restored){
+    title('File restored','library')
+    main.replaceChildren(heading('File restored',data.Restored),
+      h('div','notice','Deletion is still paused. Keep clients closed and back up the restored file before reviewing the installation.'),
+      link('Back to Library','/library','button primary'))
+    return
+  }
   title('Model deleted','library')
   main.replaceChildren(heading('Model deleted',data.Folder),
     h('div','panel',row(icon('check'),'Removed from the library.'),
@@ -22,15 +29,16 @@ export function deleteButton(folder,resume=false) {
     const files=plan.Files||[]
     const closed=h('input',{type:'checkbox'})
     const cancel=button('Cancel',()=>dialog.close())
-    const label=plan.Resume?'Resume deletion':'Delete model'
+    const recovery=plan.Recovery
+    const label=recovery?'Restore file only':plan.Resume?'Resume deletion':'Delete model'
     const confirm=button(label,async()=>{
       if (!closed.checked) return
       cancel.disabled=true
       dialog.oncancel=e=>e.preventDefault()
-      dialog.querySelector('.check').replaceChildren('Checking files and deleting the model. Keep clients closed until this finishes.')
+      dialog.querySelector('.check').replaceChildren(recovery?'Checking and restoring the file. Keep clients closed.':'Checking files and deleting the model. Keep clients closed until this finishes.')
       confirm.textContent='Working…'
       try {
-        result(await api('delete',{Token:plan.Token,ClientsClosed:true}))
+        result(await api('delete',{Token:plan.Token,ClientsClosed:true,RestoreOnly:!!recovery}))
       } catch(e) {
         main.replaceChildren(errorBox(e),link('Review Library','/library'))
       } finally {
@@ -43,8 +51,12 @@ export function deleteButton(folder,resume=false) {
     const dialog=h('dialog',{'aria-labelledby':'deleteTitle'},
       h('h2',{id:'deleteTitle'},label),h('h3','break',plan.Folder),
       h('p','sub','Installed commit ',h('code',null,plan.SHA.slice(0,12))),
+      recovery?h('section','notice',
+        h('p',null,'A quarantined file changed. Close every client before restoring it. This only restores the file and leaves deletion paused.'),
+        h('strong',null,'From'),h('div','filename break',recovery.Hidden),
+        h('strong',null,'To'),h('div','filename break',recovery.Original)):
       h('div','notice','This is permanent. Unload the model in LM Studio, MLX and llama.cpp-style runtimes on every client first. Stop automatic reloads.'),
-      h('div','affected',h('section',null,
+      !recovery && h('div','affected',h('section',null,
         h('div','between',h('h3',null,count(files.length,'file')+' to remove'),h('strong',null,size(plan.Bytes)+' to free')),
         h('div','deleteFiles',files.map(f=>h('div','between metric',h('span','filename',f.Path),h('strong',null,size(f.Size))))),
         muted('The folder is removed only if empty. Open SMB files can delay free space.')),
