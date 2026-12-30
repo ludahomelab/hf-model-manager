@@ -231,22 +231,23 @@ func (q *Queue) deletePlan(folder string) (DeletePlan, *Manifest, error) {
 		if i < n {
 			f = DeleteFile{m.Files[i].Destination, m.Files[i].Size}
 		}
-		actual := f
 		if i == p.next && p.pending.Token != "" {
-			actual.Path = path.Join(path.Dir(f.Path), p.pending.name())
-			_, _, e := q.deleteIdentity(actual, m, i == n)
-			if errors.Is(e, os.ErrNotExist) {
-				actual = f
-			} else if e != nil {
+			if legacy {
+				return p, nil, ErrDeleteChanged
+			}
+			st, moved, e := q.reconcileHidden(&p, f.Path, expectedContent(m, raw, i))
+			if e != nil {
 				return p, nil, e
-			} else {
+			}
+			if moved {
 				p.moved = true
-				if _, _, e = q.deleteIdentity(f, m, i == n); !errors.Is(e, os.ErrNotExist) {
-					return p, nil, ErrDeleteChanged
-				}
+				j.Stamps[i] = st
+				p.Files = append(p.Files, f)
+				p.Bytes += f.Size
+				continue
 			}
 		}
-		id, st, err := q.deleteIdentity(actual, m, i == n)
+		id, st, err := q.deleteIdentity(f, m, i == n)
 		if errors.Is(err, os.ErrNotExist) && (i < n || p.Resume) {
 			continue
 		}
@@ -256,19 +257,8 @@ func (q *Queue) deletePlan(folder string) (DeletePlan, *Manifest, error) {
 		if p.Resume && j.Owners[i] != id {
 			return p, nil, ErrDeleteChanged
 		}
-		if !legacy {
-			want := j.Stamps[i]
-			if i == p.next && p.moved {
-				// A crash before the post-rename checkpoint requires a fresh hash.
-				if p.pending.After != nil {
-					want = *p.pending.After
-				} else {
-					want.Changed = st.Changed
-				}
-			}
-			if want != st {
-				return p, nil, ErrDeleteChanged
-			}
+		if !legacy && j.Stamps[i] != st {
+			return p, nil, ErrDeleteChanged
 		}
 		j.Stamps[i] = st
 		j.Owners[i] = id
@@ -423,7 +413,7 @@ func (q *Queue) DeleteModel(review DeletePlan) (DeleteResult, error) {
 		}
 		name := path.Base(f.Destination)
 		if i == p.next && p.moved {
-			name = p.pending.name()
+			continue // Already verified on the pinned quarantine descriptor.
 		}
 		_, err := q.verifyMove(move{folder: path.Dir(f.Destination), file: f.File, owner: p.journal.Owners[i]}, name)
 		if errors.Is(err, os.ErrNotExist) && p.Resume {
@@ -478,6 +468,10 @@ func (q *Queue) DeleteModel(review DeletePlan) (DeleteResult, error) {
 
 func (q *Queue) finishDelete(m Manifest, p *DeletePlan) ([]string, error) {
 	key := folded(p.Folder)
+	raw, err := m.encode()
+	if err != nil {
+		return nil, err
+	}
 	for i := p.next; i <= len(m.Files); i++ {
 		dest := p.Folder + "/" + manifestName
 		if i < len(m.Files) {
@@ -485,9 +479,12 @@ func (q *Queue) finishDelete(m Manifest, p *DeletePlan) ([]string, error) {
 		}
 		owner := p.journal.Owners[i]
 		if owner.Inode != 0 {
-			if err := q.removePending(p, i, dest, owner); err != nil {
+			if err := q.removePending(p, i, dest, owner, expectedContent(&m, raw, i)); err != nil {
 				return nil, err
 			}
+		}
+		if err := q.lib.check(); err != nil {
+			return nil, err
 		}
 		if _, err := q.catalog.db.Exec("UPDATE deletions SET next=?,quarantine=NULL WHERE folder_key=?", i+1, key); err != nil {
 			return nil, err
@@ -498,10 +495,6 @@ func (q *Queue) finishDelete(m Manifest, p *DeletePlan) ([]string, error) {
 		return nil, err
 	}
 	if err = q.lib.check(); err != nil {
-		return nil, err
-	}
-	raw, err := m.encode()
-	if err != nil {
 		return nil, err
 	}
 	err = q.catalog.write(func(tx *sql.Tx) error {
@@ -524,7 +517,7 @@ func (q *Queue) finishDelete(m Manifest, p *DeletePlan) ([]string, error) {
 	return kept, nil
 }
 
-func (q *Queue) removePending(p *DeletePlan, i int, dest string, owner Identity) error {
+func (q *Queue) removePending(p *DeletePlan, i int, dest string, owner Identity, content deleteContent) error {
 	dir, err := q.lib.parent(dest, false)
 	if errors.Is(err, os.ErrNotExist) && p.Resume {
 		return q.lib.check()
@@ -551,6 +544,9 @@ func (q *Queue) removePending(p *DeletePlan, i int, dest string, owner Identity)
 		return dir.Sync()
 	}
 	if err != nil {
+		if moved {
+			return q.restoreChanged(dir, name, actual, err)
+		}
 		return errors.Join(ErrDeleteChanged, err)
 	}
 	save := func() error {
@@ -567,8 +563,74 @@ func (q *Queue) removePending(p *DeletePlan, i int, dest string, owner Identity)
 			return err
 		}
 	}
-	return q.quarantine(dir, name, step.name(), owner, p.journal.Stamps[i], moved, func(st fileStamp) error {
+	return q.quarantine(dir, name, step.name(), owner, p.journal.Stamps[i], moved, &content, func(st fileStamp) error {
 		step.After = &st
 		return save()
 	})
+}
+
+func expectedContent(m *Manifest, raw []byte, i int) deleteContent {
+	if i == len(m.Files) {
+		return deleteContent{manifest: raw}
+	}
+	return deleteContent{payload: m.Files[i].File}
+}
+
+// Reconcile the single outstanding rename before normal review checks.
+// Only restore in the recorded directory, and never replace an occupant.
+func (q *Queue) reconcileHidden(p *DeletePlan, dest string, c deleteContent) (fileStamp, bool, error) {
+	var zero fileStamp
+	dir, err := q.lib.parent(dest, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return zero, false, q.lib.check()
+	}
+	if err != nil {
+		return zero, false, err
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	st, err := statFD(fd)
+	if err != nil {
+		return zero, false, err
+	}
+	if p.journal.Dirs[path.Dir(dest)] != (Identity{st.Ino, st.Btime}) {
+		return zero, false, ErrDeleteChanged
+	}
+	name, hidden := path.Base(dest), p.pending.name()
+	var entry unix.Stat_t
+	err = unix.Fstatat(fd, hidden, &entry, unix.AT_SYMLINK_NOFOLLOW)
+	if errors.Is(err, os.ErrNotExist) {
+		return zero, false, q.lib.check()
+	}
+	if err != nil {
+		return zero, false, err
+	}
+	if entry.Mode&unix.S_IFMT != unix.S_IFREG {
+		return zero, false, errors.Join(ErrQuarantineConflict, ErrDeleteChanged)
+	}
+	if err = unix.Fstatat(fd, name, &entry, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, os.ErrNotExist) {
+		return zero, false, errors.Join(ErrQuarantineConflict, ErrDeleteChanged, err)
+	}
+	restore := func(cause error) (fileStamp, bool, error) {
+		return zero, false, q.restoreChanged(dir, name, hidden, cause)
+	}
+	id := p.journal.Owners[p.next]
+	f, err := owned(dir, hidden, id, unix.O_RDONLY)
+	if err != nil {
+		return restore(err)
+	}
+	defer f.Close()
+	got, err := stamp(f)
+	if err != nil {
+		return zero, false, err
+	}
+	want := p.journal.Stamps[p.next]
+	want.Changed = got.Changed
+	if got != want || p.pending.After != nil && got != *p.pending.After {
+		return restore(ErrConflict)
+	}
+	if err = c.verifyHidden(dir, f, hidden, id, got); err != nil {
+		return restore(err)
+	}
+	return got, true, q.lib.check()
 }

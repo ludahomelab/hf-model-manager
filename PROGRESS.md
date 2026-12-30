@@ -4,6 +4,14 @@
 
 **Upgrade note.** Schema v7 retains existing key scopes and swap permissions. Every existing key has deletion disabled. New Manage keys have separate, unchecked **Allow swaps** and **Allow delete** options. Replace a key only if the client needs a different permission set. Both delete endpoints require the new opt-in.
 
+## PR #11 independent review follow-up
+
+- Confirmed ~/.local/bin/go 1.26.12. Full tests, race suite, vet, build and whitespace checks passed. Regressions cover equal-size edits with mtime reset, manifest tampering, restart with changed size, bytes or identity, occupied originals and interrupted cleanup. Loopback and Docker served the UI and refused unavailable storage (503) without writing. The local Docker build used build-ca. Separate tmpfs appdata and a writable models bind started cleanly and rejected unauthenticated API requests (401). No unresolved failures or blocked domains. Next step is independent review.
+
+- A same-size edit with restored mtime can hide behind the rename-induced ctime change. Before checkpointing, verify the pinned quarantined payload against its catalog digest or compare exact manifest bytes, then recheck the descriptor and pathname. Budget another full read of each payload.
+- Resume review checks the recorded directory and the pending hidden file, including bytes when a checkpoint is missing. Changed regular files are restored without replacement. An occupied original preserves both and reports a conflict. Every cursor advance checks storage again.
+- Swap backup, discarded and cancelled part, and temporary manifest cleanup cannot establish a trusted post-crash baseline. Preserve preexisting hidden cleanup files for manual inspection. Keep the app as sole writer with read-only SMB access. The final pathname race remains. See [the deletion design](DESIGN.md) for recovery steps.
+
 ## Milestone 10.1 checks and findings
 
 - Go 1.26.12 from ~/.local/bin on Linux amd64. Passed `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, Settings JavaScript syntax and whitespace checks. The focused race run also passed. A cold build used /tmp because the home cache was read-only. An early run started before the new helper file existed and was superseded by the complete runs. Loopback `go run` served the UI, returned 503 for jobs and left disposable non-mount directories empty.

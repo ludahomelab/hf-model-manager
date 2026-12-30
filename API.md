@@ -174,7 +174,7 @@ Only one staged update can be swapped per call. Returns `ID`, `Folder` and `Dela
 
 ### POST /models/delete/preview
 
-**Both delete endpoints require Manage with Allow delete.** Read and all Manage keys without that opt-in, including swap-only keys, receive 403. Use the exact `Folder` from `GET /models`. This step only reviews the installation.
+**Both delete endpoints require Manage with Allow delete.** Read and all Manage keys without that opt-in, including swap-only keys, receive 403. Use the exact `Folder` from `GET /models`. A first preview only reviews the installation. During an interrupted deletion, preview also checks any quarantined file. If it changed, the server tries to restore it without overwriting an existing path and returns 409. Keep clients closed and inspect the original and any hidden `.hfmm-*.remove` file before retrying.
 
 ```bash
 review=$(hfmm_curl "$HFMM_BASE/models/delete/preview" --json '{"Folder":"org/model"}')

@@ -1,12 +1,15 @@
 package download
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 
+	"github.com/ludahomelab/hf-model-manager/internal/hub"
 	"golang.org/x/sys/unix"
 )
 
@@ -44,26 +47,89 @@ func checkName(dir *os.File, name string, id Identity, want fileStamp) error {
 	return nil
 }
 
-// Pin the original across rename. Linux changes ctime on rename, so
-// take the new ctime from that descriptor, never from the new pathname.
-func (q *Queue) quarantine(dir *os.File, name, hidden string, id Identity, want fileStamp, moved bool, checkpoint func(fileStamp) error) error {
+var ErrQuarantineConflict = errors.New("quarantine preserved for manual inspection")
+var ErrQuarantineRestored = errors.New("changed quarantine restored")
+
+func (q *Queue) restoreChanged(dir *os.File, name, hidden string, cause error) error {
+	if err := q.lib.check(); err != nil {
+		return err
+	}
 	fd := int(dir.Fd())
-	restore := func(cause error) error {
-		if err := q.lib.check(); err != nil {
+	err := unix.Renameat2(fd, hidden, fd, name, unix.RENAME_NOREPLACE)
+	status := ErrQuarantineRestored
+	if err != nil {
+		status = ErrQuarantineConflict
+	}
+	return errors.Join(status, ErrDeleteChanged, ErrConflict, cause, err, dir.Sync())
+}
+
+type deleteContent struct {
+	payload  hub.File
+	manifest []byte
+}
+
+func (c deleteContent) verify(f *os.File) error {
+	if c.manifest != nil {
+		raw, err := io.ReadAll(io.LimitReader(f, int64(len(c.manifest))+1))
+		if err != nil {
 			return err
 		}
-		err := unix.Renameat2(fd, hidden, fd, name, unix.RENAME_NOREPLACE)
-		return errors.Join(ErrDeleteChanged, ErrConflict, cause, err, dir.Sync())
+		if !bytes.Equal(raw, c.manifest) {
+			return ErrConflict
+		}
+		return nil
+	}
+	it := Item{File: c.payload}
+	h := newDigest(it)
+	n, err := io.Copy(h, io.LimitReader(f, c.payload.Size+1))
+	if err != nil {
+		return err
+	}
+	if n != c.payload.Size {
+		return ErrConflict
+	}
+	return checkDigest(h, it)
+}
+
+// Hash the pinned file and bracket the read with metadata and name checks.
+// A rename can mask a ctime change even if a writer reset mtime.
+func (c deleteContent) verifyHidden(dir, f *os.File, hidden string, id Identity, want fileStamp) error {
+	if err := checkName(dir, hidden, id, want); err != nil {
+		return err
+	}
+	if err := c.verify(f); err != nil {
+		return err
+	}
+	after, err := stamp(f)
+	if err != nil || after != want {
+		return errors.Join(ErrConflict, err)
+	}
+	return checkName(dir, hidden, id, want)
+}
+
+func (q *Queue) quarantine(dir *os.File, name, hidden string, id Identity, want fileStamp, moved bool, content *deleteContent, checkpoint func(fileStamp) error) error {
+	fd := int(dir.Fd())
+	restore := func(cause error) error { return q.restoreChanged(dir, name, hidden, cause) }
+	source := name
+	if moved {
+		source = hidden
+	}
+	flags := unix.O_PATH
+	if content != nil {
+		flags = unix.O_RDONLY
+	}
+	f, err := owned(dir, source, id, flags)
+	if err != nil {
+		if moved {
+			return restore(err)
+		}
+		return errors.Join(ErrDeleteChanged, err)
+	}
+	defer f.Close()
+	if err = q.lib.check(); err != nil {
+		return err
 	}
 	if !moved {
-		f, err := owned(dir, name, id, unix.O_PATH)
-		if err != nil {
-			return errors.Join(ErrDeleteChanged, err)
-		}
-		defer f.Close()
-		if err = q.lib.check(); err != nil {
-			return err
-		}
 		before, err := stamp(f)
 		if err != nil || before != want {
 			return errors.Join(ErrDeleteChanged, ErrConflict, err)
@@ -77,7 +143,11 @@ func (q *Queue) quarantine(dir *os.File, name, hidden string, id Identity, want 
 			return restore(err)
 		}
 	}
-	if err := checkName(dir, hidden, id, want); err != nil {
+	if content != nil {
+		if err := content.verifyHidden(dir, f, hidden, id, want); err != nil {
+			return restore(err)
+		}
+	} else if err := checkName(dir, hidden, id, want); err != nil {
 		return restore(err)
 	}
 	if err := dir.Sync(); err != nil {
@@ -91,6 +161,10 @@ func (q *Queue) quarantine(dir *os.File, name, hidden string, id Identity, want 
 	if err := q.lib.check(); err != nil {
 		return err
 	}
+	var entry unix.Stat_t
+	if err := unix.Fstatat(fd, name, &entry, unix.AT_SYMLINK_NOFOLLOW); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(ErrQuarantineConflict, ErrDeleteChanged, ErrConflict, err)
+	}
 	if err := checkName(dir, hidden, id, want); err != nil {
 		return restore(err)
 	}
@@ -100,8 +174,8 @@ func (q *Queue) quarantine(dir *os.File, name, hidden string, id Identity, want 
 	return dir.Sync()
 }
 
-// Cleanup jobs already persist the owner and original name. Derive a
-// stable private name so retry can locate an interrupted rename.
+// Cleanup has no durable content checkpoint. A deterministic name lets us
+// detect interrupted cleanup, but never authorizes adopting the hidden file.
 func (q *Queue) unlinkOwned(folder, name string, id Identity) error {
 	dir, err := q.lib.parent(path.Join(folder, name), false)
 	if err != nil {
@@ -109,13 +183,15 @@ func (q *Queue) unlinkOwned(folder, name string, id Identity) error {
 	}
 	defer dir.Close()
 	hidden := fmt.Sprintf(".hfmm-%x.remove", sha256.Sum256([]byte(fmt.Sprint(id, name))))
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), hidden, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		return errors.Join(ErrQuarantineConflict, ErrConflict)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	f, err := owned(dir, name, id, unix.O_PATH)
-	moved := errors.Is(err, os.ErrNotExist)
-	if moved {
-		f, err = owned(dir, hidden, id, unix.O_PATH)
-		if errors.Is(err, os.ErrNotExist) {
-			return dir.Sync()
-		}
+	if errors.Is(err, os.ErrNotExist) {
+		return dir.Sync()
 	}
 	if err != nil {
 		return err
@@ -125,5 +201,5 @@ func (q *Queue) unlinkOwned(folder, name string, id Identity) error {
 	if err != nil {
 		return err
 	}
-	return q.quarantine(dir, name, hidden, id, want, moved, nil)
+	return q.quarantine(dir, name, hidden, id, want, false, nil, nil)
 }

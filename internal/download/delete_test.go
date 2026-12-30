@@ -439,10 +439,24 @@ func TestCleanupQuarantineRetry(t *testing.T) {
 	}
 	content(t, hidden, "original")
 	s.q.rename = unix.Renameat2
-	if err := s.q.unlinkOwned(deleteFolder, name, owner); err != nil {
+	for _, edit := range []string{"original", "modified"} {
+		if err := os.WriteFile(hidden, []byte(edit), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.q.unlinkOwned(deleteFolder, name, owner); !errors.Is(err, ErrQuarantineConflict) {
+			t.Fatal(err)
+		}
+		content(t, hidden, edit)
+	}
+	original := filepath.Join(s.l.dir.Name(), deleteFolder, name)
+	if err := os.WriteFile(original, []byte("occupied"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	missing(t, hidden)
+	if err := s.q.unlinkOwned(deleteFolder, name, owner); !errors.Is(err, ErrQuarantineConflict) {
+		t.Fatal(err)
+	}
+	content(t, hidden, "modified")
+	content(t, original, "occupied")
 }
 
 func TestCleanupQuarantineRace(t *testing.T) {
@@ -472,4 +486,138 @@ func TestCleanupQuarantineRace(t *testing.T) {
 			content(t, changed, "client edit")
 		})
 	}
+}
+
+func editAndResetTime(t *testing.T, file string) string {
+	t.Helper()
+	st, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw[0] ^= 1
+	if err = os.WriteFile(file, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(file, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(file)
+	if err != nil || !os.SameFile(st, after) || st.Size() != after.Size() || !after.ModTime().Equal(st.ModTime()) {
+		t.Fatal("unexpected metadata", err)
+	}
+	return string(raw)
+}
+
+func TestDeleteRestoredMtime(t *testing.T) {
+	for _, target := range []string{"config.json", manifestName} {
+		t.Run(target, func(t *testing.T) {
+			s := installedForDelete(t)
+			p := reviewDelete(t, s.q)
+			file := filepath.Join(s.l.dir.Name(), deleteFolder, target)
+			var edited string
+			s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+				if from == target {
+					edited = editAndResetTime(t, file)
+				}
+				return unix.Renameat2(a, from, b, to, flags)
+			}
+			if _, err := s.q.DeleteModel(p); !errors.Is(err, ErrQuarantineRestored) || edited == "" {
+				t.Fatal(err)
+			}
+			content(t, file, edited)
+		})
+	}
+}
+
+func TestReconcileChangedQuarantine(t *testing.T) {
+	for _, mode := range []string{"same size", "size", "identity", "occupied", "after checkpoint"} {
+		t.Run(mode, func(t *testing.T) {
+			s := installedForDelete(t)
+			p := reviewDelete(t, s.q)
+			root := s.l.dir.Name()
+			original := filepath.Join(root, p.Files[0].Path)
+			var hidden string
+			s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+				hidden = filepath.Join(filepath.Dir(original), to)
+				if err := unix.Renameat2(a, from, b, to, flags); err != nil {
+					return err
+				}
+				if mode == "after checkpoint" {
+					s.l.lost.Store(true)
+					return nil
+				}
+				return unix.EIO
+			}
+			if _, err := s.q.DeleteModel(p); !errors.Is(err, ErrDeleteInterrupted) {
+				t.Fatal(err)
+			}
+			s.q.Close()
+			edited := "modified longer"
+			switch mode {
+			case "same size", "after checkpoint":
+				edited = editAndResetTime(t, hidden)
+			case "identity":
+				if err := os.Rename(hidden, hidden+".saved"); err != nil {
+					t.Fatal(err)
+				}
+				edited = "original"
+				fallthrough
+			default:
+				if err := os.WriteFile(hidden, []byte(edited), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "occupied" {
+				if err := os.WriteFile(original, []byte("occupied"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			q := queue(t, reopen(t, root, s.l.id), s.c, full)
+			_, err := q.PreviewDelete(deleteFolder)
+			if !errors.Is(err, ErrDeleteChanged) {
+				t.Fatal(err)
+			}
+			if mode == "occupied" {
+				if !errors.Is(err, ErrQuarantineConflict) {
+					t.Fatal(err)
+				}
+				content(t, original, "occupied")
+				content(t, hidden, edited)
+			} else {
+				if !errors.Is(err, ErrQuarantineRestored) {
+					t.Fatal(err)
+				}
+				content(t, original, edited)
+				missing(t, hidden)
+			}
+			content(t, filepath.Join(root, p.Files[1].Path), "original")
+			checkCount(t, s.c, "SELECT next FROM deletions", 0)
+		})
+	}
+}
+
+func TestCleanupRestoreOccupied(t *testing.T) {
+	s := installedForDelete(t)
+	p := reviewDelete(t, s.q)
+	original := filepath.Join(s.l.dir.Name(), p.Files[0].Path)
+	var hidden string
+	s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+		hidden = filepath.Join(filepath.Dir(original), to)
+		if err := unix.Renameat2(a, from, b, to, flags); err != nil {
+			return err
+		}
+		if err := os.WriteFile(hidden, []byte("edited during cleanup"), 0600); err != nil {
+			return err
+		}
+		return os.WriteFile(original, []byte("occupied"), 0600)
+	}
+	if err := s.q.unlinkOwned(deleteFolder, filepath.Base(original), p.journal.Owners[0]); !errors.Is(err, ErrQuarantineConflict) || !errors.Is(err, unix.EEXIST) {
+		t.Fatal(err)
+	}
+	content(t, original, "occupied")
+	content(t, hidden, "edited during cleanup")
 }

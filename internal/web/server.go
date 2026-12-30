@@ -247,6 +247,10 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, download.ErrStorage):
 		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
+	case errors.Is(err, download.ErrQuarantineConflict):
+		problem(w, 409, "Cleanup stopped. Keep clients closed. Inspect the original path and hidden .hfmm-*.remove file on the server. Back up both before resolving the conflict.")
+	case errors.Is(err, download.ErrQuarantineRestored):
+		problem(w, 409, "A changed file was restored to its original path. Keep clients closed and back up the file before checking it against the installed model.")
 	case errors.Is(err, download.ErrDeleteChanged):
 		problem(w, 409, "The model or its files changed. Refresh Library and check the files and manifest before trying again.")
 	case errors.Is(err, download.ErrDeleteInterrupted):
