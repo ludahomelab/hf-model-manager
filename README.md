@@ -94,7 +94,7 @@ After a lost models pool, point `/models` at a new, empty exclusive share and ke
 
 ### API and HTTPS
 
-The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. **Swap permission also allows permanent model deletion**, including for previously issued keys. Revoke and replace any such key that should lack deletion access. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
+The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. Swap and delete permissions are independent and disabled by default. Existing keys cannot delete after upgrade. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
 
 HTTP exposes passwords, cookies and tokens to anyone observing the connection. Use a trusted reverse proxy such as SWAG or Nginx Proxy Manager for HTTPS.
 

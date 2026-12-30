@@ -128,12 +128,12 @@ func (r *Runtime) Paths() (string, string) { return r.data, r.models }
 
 type APIKey struct {
 	ID, Name, Scope string
-	Swaps           bool
+	Swaps, Deletes  bool
 	LastUsed        *time.Time
 }
 
 func (a *Access) Keys() ([]APIKey, error) {
-	rows, err := a.c.db.Query("SELECT id,name,scope,swaps,last_used FROM api_keys ORDER BY rowid")
+	rows, err := a.c.db.Query("SELECT id,name,scope,swaps,deletes,last_used FROM api_keys ORDER BY rowid")
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +142,7 @@ func (a *Access) Keys() ([]APIKey, error) {
 	for rows.Next() {
 		var k APIKey
 		var last int64
-		if err = rows.Scan(&k.ID, &k.Name, &k.Scope, &k.Swaps, &last); err != nil {
+		if err = rows.Scan(&k.ID, &k.Name, &k.Scope, &k.Swaps, &k.Deletes, &last); err != nil {
 			return nil, err
 		}
 		if last > 0 {
@@ -154,14 +154,14 @@ func (a *Access) Keys() ([]APIKey, error) {
 	return keys, rows.Err()
 }
 
-func (a *Access) CreateKey(name, scope string, swaps bool) (string, error) {
+func (a *Access) CreateKey(name, scope string, swaps, deletes bool) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || len(name) > 100 || scope != "manage" && (scope != "read" || swaps) {
+	if name == "" || len(name) > 100 || scope != "manage" && (scope != "read" || swaps || deletes) {
 		return "", ErrState
 	}
 	secret := "hfmm_" + rand.Text() + rand.Text()
 	sum := sha256.Sum256([]byte(secret))
-	if _, err := a.c.db.Exec("INSERT INTO api_keys(id,name,digest,scope,swaps) VALUES(?,?,?,?,?)", randomID(), name, sum[:], scope, swaps); err != nil {
+	if _, err := a.c.db.Exec("INSERT INTO api_keys(id,name,digest,scope,swaps,deletes) VALUES(?,?,?,?,?,?)", randomID(), name, sum[:], scope, swaps, deletes); err != nil {
 		return "", err
 	}
 	return secret, nil
@@ -186,7 +186,7 @@ func (a *Access) Authenticate(secret string) (APIKey, error) {
 		return k, ErrKey
 	}
 	sum := sha256.Sum256([]byte(secret))
-	err := a.c.db.QueryRow("UPDATE api_keys SET last_used=? WHERE digest=? RETURNING id,scope,swaps", time.Now().UnixMilli(), sum[:]).Scan(&k.ID, &k.Scope, &k.Swaps)
+	err := a.c.db.QueryRow("UPDATE api_keys SET last_used=? WHERE digest=? RETURNING id,scope,swaps,deletes", time.Now().UnixMilli(), sum[:]).Scan(&k.ID, &k.Scope, &k.Swaps, &k.Deletes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return k, ErrKey
 	}

@@ -111,7 +111,7 @@ Use a test repository you control for steps 16–21. Install a branch at commit 
 
     **Expected** — The scheduled run starts at the displayed server time. Progress pauses. Size changed and missing are reported separately. Healthy models pass. One failure notification arrives for the occurrence. Only the two affected files are staged at the installed SHA. After the swap all digests pass.
 
-24. **Remote API.** Create a Read key in Settings. On a different trusted machine use the [API setup](API.md#curl-setup) with the server address. Run `hfmm_curl "$HFMM_BASE/models"` and `hfmm_curl "$HFMM_BASE/jobs"`. Try a POST to `/downloads` with `{}`. Repeat the documented delete preview with a Manage key without swap access. Revoke the test keys.
+24. **Remote API.** Create a Read key in Settings. On a different trusted machine use the [API setup](API.md#curl-setup) with the server address. Run `hfmm_curl "$HFMM_BASE/models"` and `hfmm_curl "$HFMM_BASE/jobs"`. Try a POST to `/downloads` with `{}`. Repeat the documented delete preview with a Manage key with only Allow swaps enabled. Revoke the test keys.
 
     **Expected** — Read returns 200 JSON with matching folders and jobs. The two unauthorized POSTs return 403 and change nothing. Keys are shown only on creation and last use advances. After revocation each key returns 401.
 

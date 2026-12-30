@@ -5,7 +5,7 @@ Use `/api/v1` from an AI agent or a server-side script. The browser uses private
 ## Connect safely
 
 1. Restrict network access and set the web password in **Settings → Password and token** before creating keys. Anyone with UI access can create a Manage key. Test and save a Hugging Face read token here if private or gated repositories are needed. The server supplies it to the Hub.
-2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap and delete permission and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
+2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap and delete permissions and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
 3. On a trusted LAN, an AI agent uses `http://<unraid-ip>:18473/api/v1`. The app serves plain HTTP, which exposes keys and data to anyone able to observe the connection. Keep authorization headers and request bodies out of logs.
 4. For HTTPS, use a reverse proxy such as SWAG or Nginx Proxy Manager. Forward to the HTTP listener, preserve the public Host and Origin, and put the proxy hostname in `ALLOWED_HOSTS` without a scheme or port. All browser clients behind that proxy share one login lockout. Use the HTTPS base URL when connecting through it.
 
@@ -13,9 +13,10 @@ Use `/api/v1` from an AI agent or a server-side script. The browser uses private
 | --- | --- |
 | Read | List installed models, jobs, updates and verification results |
 | Manage | Read access plus search, analysis, plans, download queue and controls, update checks, verification and staging |
-| Manage with **Allow swaps and permanent deletion with this key** | Also confirm one staged update swap or permanently delete one model. This permission is off by default. |
+| Manage with **Allow swaps** | Also confirm one staged update swap. |
+| Manage with **Allow delete** | Also review and permanently delete one model. |
 
-**Existing keys with swap permission can now delete models.** Revoke and replace these keys before upgrading if the client should lose that permission. A Manage key can use the saved account's Hub access. Protect it accordingly. Discard, bulk swaps, repair swaps, rollback, restores, library initialization or replacement, configuration and key administration stay in the UI.
+**All existing keys lose delete access on upgrade.** Both opt-ins are independent and off by default. Create a new Manage key with Allow delete if needed. A Manage key can use the saved account's Hub access. Protect it accordingly. Discard, bulk swaps, repair swaps, rollback, restores, library initialization or replacement, configuration and key administration stay in the UI.
 
 ### curl setup
 
@@ -173,7 +174,7 @@ Only one staged update can be swapped per call. Returns `ID`, `Folder` and `Dela
 
 ### POST /models/delete/preview
 
-**Both delete endpoints require Manage with swap permission.** Ordinary Manage and Read keys receive 403. Use the exact `Folder` from `GET /models`. This step only reviews the installation.
+**Both delete endpoints require Manage with Allow delete.** Read and all Manage keys without that opt-in, including swap-only keys, receive 403. Use the exact `Folder` from `GET /models`. This step only reviews the installation.
 
 ```bash
 review=$(hfmm_curl "$HFMM_BASE/models/delete/preview" --json '{"Folder":"org/model"}')
@@ -196,7 +197,7 @@ The server rechecks the review, including file identities and digests. A success
 
 ## AI agent example — check, stage one and report
 
-Use a dedicated Manage key with swaps disabled and the helper above. Run only when authorized to stage the first eligible update. This example waits up to about five minutes for active staging before reporting the latest state. It never confirms a swap.
+Use a dedicated Manage key with swaps and deletion disabled and the helper above. Run only when authorized to stage the first eligible update. This example waits up to about five minutes for active staging before reporting the latest state. It never confirms a swap.
 
 ```bash
 set -euo pipefail

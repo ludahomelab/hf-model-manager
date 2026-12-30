@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -682,27 +683,7 @@ func (q *Queue) cleanup(e *entry) error {
 }
 
 func (q *Queue) remove(id string, i int, it Item) error {
-	dir, err := q.lib.parent(it.partPath(), false)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	name := partName(id, i)
-	f, err := owned(dir, name, it.Owner, unix.O_PATH)
-	if errors.Is(err, os.ErrNotExist) {
-		return dir.Sync()
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err = q.lib.check(); err != nil {
-		return err
-	}
-	if err = unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
-		return err
-	}
-	return dir.Sync()
+	return q.unlinkOwned(path.Dir(it.partPath()), partName(id, i), it.Owner)
 }
 
 // Progress contains only display fields. No file lists or ownership data

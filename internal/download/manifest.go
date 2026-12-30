@@ -201,15 +201,7 @@ func (q *Queue) publishManifest(j Job) error {
 		f.Close()
 		return err
 	}
-	defer func() {
-		if q.lib.check() != nil {
-			return
-		}
-		if check, err := owned(dir, temp, id, unix.O_PATH); err == nil {
-			check.Close()
-			unix.Unlinkat(fd, temp, 0)
-		}
-	}()
+	defer q.unlinkOwned(m.Folder, temp, id)
 	if _, err = f.Write(raw); err == nil {
 		err = f.Sync()
 	}

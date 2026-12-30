@@ -111,29 +111,6 @@ func (q *Queue) createDocument(m move, raw []byte) (Identity, error) {
 	return id, err
 }
 
-func (q *Queue) unlinkOwned(folder, name string, owner Identity) error {
-	dir, err := q.lib.parent(folder+"/"+name, false)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	file, err := owned(dir, name, owner, unix.O_PATH)
-	if errors.Is(err, os.ErrNotExist) {
-		return dir.Sync()
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err = q.lib.check(); err != nil {
-		return err
-	}
-	if err = unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
-		return err
-	}
-	return dir.Sync()
-}
-
 func (m move) parentOf(name string) string {
 	if m.partFolder != "" && name == m.from {
 		return m.partFolder

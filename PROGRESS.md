@@ -1,8 +1,16 @@
 # HF Model Manager • handoff
 
-**Milestone 10 ready for review.** Based on merged PR #9 at e934c22. The [requirements audit](#milestone-10-requirements-audit) lists 89 checks and gaps. See the [31-step hardware checklist](TEST-CHECKLIST.md), [Light and Dark screenshots](docs/review/milestone-10) and [API permissions](API.md#connect-safely).
+**Milestone 10.1 · Deletion hardening.** Based on merged PR #10 at ef66ef8. Stop for review before merging.
 
-**Upgrade note.** Existing Manage keys with swap permission can also permanently delete a reviewed model. Review those clients before upgrade. Revoke and replace any key that should only stage changes. Deletion removes the catalog restore entry. A fresh confirmation is required after an interruption.
+**Upgrade note.** Schema v7 retains existing key scopes and swap permissions. Every existing key has deletion disabled. New Manage keys have separate, unchecked **Allow swaps** and **Allow delete** options. Replace a key only if the client needs a different permission set. Both delete endpoints require the new opt-in.
+
+## Milestone 10.1 checks and findings
+
+- Go 1.26.12 from ~/.local/bin on Linux amd64. Passed `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...`, Settings JavaScript syntax and whitespace checks. The focused race run also passed. A cold build used /tmp because the home cache was read-only. An early run started before the new helper file existed and was superseded by the complete runs. Loopback `go run` served the UI, returned 503 for jobs and left disposable non-mount directories empty.
+- Docker initially rejected the Go module proxy certificate. The repository build-ca option with the host CA bundle passed module verification and built hf-model-manager:local. A permission-denied bind run returned 503 and left storage empty. A writable disposable models bind with separate tmpfs appdata started cleanly, served the UI and rejected unauthenticated API access. No live model downloads or unresolved test failures.
+- Journal a quarantine token before moving each file. Use [renameat2 with RENAME_NOREPLACE](https://man7.org/linux/man-pages/man2/rename.2.html) both ways to protect a concurrently created destination. Compare the pre-rename ctime and checkpoint the rename-induced ctime from the pinned descriptor. Recheck the hidden file before unlink. Preserve both files if a restore would overwrite an occupied name. Require another review on restart and hash remaining payloads again. Missing paths and parents on validated storage count as removed during resume.
+- Swap backups, staged discard, cancelled parts and temporary manifest cleanup now share quarantine checks. Test interruptions on both sides of the quarantine checkpoint, in-place edits and path replacement, removed parents and files, mount ID changes, cleanup retry, migrated keys and distinct REST scopes.
+- Keep SMB clients closed. The final hidden-name unlink remains a pathname operation. Verify real SMB handles, btrfs and power interruption with the [hardware checklist](TEST-CHECKLIST.md) after review.
 
 ## Milestone 10 checks and findings
 
@@ -233,7 +241,7 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 
 - Keep deletions resumable and explicitly confirmed. Filesystem operations cannot join a SQLite transaction. Schema v6 records the installation, identities and cursor before unlinking. Sync each parent before advancing the cursor, drop the manifest last and commit the receipt with the removal of installed rows. Only empty managed directories can be pruned. Preserve user files and old job history.
 - Recheck remaining digests on confirmation to avoid deleting a same-size replacement. This deliberately costs a full read of the remaining payload before deletion. Preview only inspects identities and sizes plus the manifest. Use statfs for free space because a reader can retain unlinked data.
-- Use the requested per-key swap opt-in for deletion. Keep previews short-lived and separate between UI and REST. No automation can delete with ordinary Manage permission.
+- Milestone 10.1 supersedes the shared swap and delete permission. Keep previews short-lived and separate between UI and REST. No automation can delete with ordinary Manage permission.
 - Use `release.published` as the only automatic trigger. Publishing from the browser works with new and existing tags and avoids a second build on a tag push. Pin the event commit, validate the release tag and reserve `latest` for releases with the prerelease flag cleared. Manual dispatch keeps its independent tags.
 
 - Ship a single static binary in scratch with embedded time zones, public CA roots and no recurring healthcheck. Avoid idle probes. Drop group and user privileges before accessing either path. Apply UMASK during both file creation and explicit permission changes.

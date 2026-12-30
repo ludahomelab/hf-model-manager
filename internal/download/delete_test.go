@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -299,4 +300,176 @@ func TestDeleteResumePreservesRecreatedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	content(t, oldPath, "personal")
+}
+
+func TestDeletePermissionMigration(t *testing.T) {
+	c := newStore(t, t.TempDir())
+	a := &Access{c: c}
+	secret, err := a.CreateKey("existing", "manage", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, c, "ALTER TABLE api_keys DROP COLUMN deletes; ALTER TABLE deletions DROP COLUMN quarantine; PRAGMA user_version=6")
+	if err = c.migrate(nil); err != nil {
+		t.Fatal(err)
+	}
+	k, err := a.Authenticate(secret)
+	if err != nil || !k.Swaps || k.Deletes {
+		t.Fatal(k, err)
+	}
+	if _, err = a.CreateKey("bad", "read", false, true); !errors.Is(err, ErrState) {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteQuarantineRace(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(fmt.Sprint("replace=", replace), func(t *testing.T) {
+			s := installedForDelete(t)
+			p := reviewDelete(t, s.q)
+			file := filepath.Join(s.l.dir.Name(), p.Files[0].Path)
+			var hidden string
+			s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+				if flags != unix.RENAME_NOREPLACE || a != b || to[0] != '.' {
+					t.Fatal("unsafe rename")
+				}
+				hidden = filepath.Join(filepath.Dir(file), to)
+				if replace {
+					if err := os.Rename(file, file+".saved"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(file, []byte("client edit"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				return unix.Renameat2(a, from, b, to, flags)
+			}
+			if _, err := s.q.DeleteModel(p); !errors.Is(err, ErrDeleteChanged) || hidden == "" {
+				t.Fatal(err)
+			}
+			content(t, file, "client edit")
+			missing(t, hidden)
+			content(t, filepath.Join(s.l.dir.Name(), p.Files[1].Path), "original")
+		})
+	}
+}
+
+func TestDeleteQuarantineResume(t *testing.T) {
+	for _, mode := range []string{"before checkpoint", "after checkpoint", "removed parent", "removed file", "lost mount"} {
+		t.Run(mode, func(t *testing.T) {
+			s := installedForDelete(t)
+			p := reviewDelete(t, s.q)
+			if mode == "after checkpoint" {
+				// Simulate a crash by losing the mount on the check just before unlink.
+				s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+					err := unix.Renameat2(a, from, b, to, flags)
+					s.l.lost.Store(true)
+					return err
+				}
+			} else {
+				mustExec(t, s.c, "CREATE TRIGGER stop BEFORE UPDATE OF quarantine ON deletions WHEN OLD.quarantine IS NOT NULL BEGIN SELECT RAISE(ABORT,'stop'); END")
+			}
+			if _, err := s.q.DeleteModel(p); !errors.Is(err, ErrDeleteInterrupted) {
+				t.Fatal(err)
+			}
+			root := s.l.dir.Name()
+			missing(t, filepath.Join(root, p.Files[0].Path))
+			s.q.Close()
+			mustExec(t, s.c, "DROP TRIGGER IF EXISTS stop")
+			l := reopen(t, root, s.l.id)
+			var remounted atomic.Bool
+			l.probe = func(f *os.File) (Mount, error) {
+				m, e := describe(f)
+				if remounted.Load() {
+					m.ID++
+				}
+				return m, e
+			}
+			q := queue(t, l, s.c, full)
+			if mode == "removed file" {
+				if err := os.Remove(filepath.Join(root, p.Files[1].Path)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "removed parent" || mode == "lost mount" {
+				if err := os.RemoveAll(filepath.Join(root, "org")); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "lost mount" {
+					remounted.Store(true)
+					if _, err := q.PreviewDelete(deleteFolder); !errors.Is(err, ErrStorage) {
+						t.Fatal(err)
+					}
+					if len(q.Deleting()) != 1 {
+						t.Fatal("lost journal")
+					}
+					return
+				}
+			}
+			again := reviewDelete(t, q)
+			if mode != "removed parent" && (!again.moved || len(again.Unknown) > 0) {
+				t.Fatal(again)
+			}
+			if _, err := q.DeleteModel(again); err != nil {
+				t.Fatal(err)
+			}
+			missing(t, filepath.Join(root, deleteFolder))
+			if mode == "removed parent" {
+				missing(t, filepath.Join(root, "org"))
+			}
+		})
+	}
+}
+
+func TestCleanupQuarantineRetry(t *testing.T) {
+	s := installedForDelete(t)
+	p := reviewDelete(t, s.q)
+	name := filepath.Base(p.Files[0].Path)
+	owner := p.journal.Owners[0]
+	var hidden string
+	s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+		hidden = filepath.Join(s.l.dir.Name(), deleteFolder, to)
+		if err := unix.Renameat2(a, from, b, to, flags); err != nil {
+			return err
+		}
+		return unix.EIO
+	}
+	if err := s.q.unlinkOwned(deleteFolder, name, owner); !errors.Is(err, unix.EIO) {
+		t.Fatal(err)
+	}
+	content(t, hidden, "original")
+	s.q.rename = unix.Renameat2
+	if err := s.q.unlinkOwned(deleteFolder, name, owner); err != nil {
+		t.Fatal(err)
+	}
+	missing(t, hidden)
+}
+
+func TestCleanupQuarantineRace(t *testing.T) {
+	for _, suffix := range []string{".old", ".part"} {
+		t.Run(suffix, func(t *testing.T) {
+			s := stageSetup(t)
+			id := s.stage(t, deleteFolder)
+			var changed string
+			s.q.rename = func(a int, from string, b int, to string, flags uint) error {
+				if filepath.Ext(from) == suffix && filepath.Ext(to) == ".remove" {
+					changed = filepath.Join(s.l.dir.Name(), deleteFolder, from)
+					if err := os.WriteFile(changed, []byte("client edit"), 0600); err != nil {
+						return err
+					}
+				}
+				return unix.Renameat2(a, from, b, to, flags)
+			}
+			var err error
+			if suffix == ".old" {
+				_, err = s.q.swap(id, false)
+			} else {
+				err = s.q.Discard(id)
+			}
+			if !errors.Is(err, ErrConflict) || changed == "" {
+				t.Fatal(err, changed)
+			}
+			content(t, changed, "client edit")
+		})
+	}
 }

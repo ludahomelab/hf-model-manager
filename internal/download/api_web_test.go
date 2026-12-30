@@ -192,22 +192,26 @@ func TestAgentWorkflow(t *testing.T) {
 		Token string
 		download.DeletePlan
 	}
-	for _, k := range []string{read, manage} {
+	for _, k := range []string{read, manage, swap} {
 		b.rest(k, "models/delete/preview", folder, 403, nil)
 	}
-	b.rest(swap, "models/delete/preview", folder, 200, &preview)
+	var del struct{ Key string }
+	b.call("keys", map[string]any{"Name": "delete", "Action": "create", "Scope": "manage", "Deletes": true}, &del, 200)
+	b.rest(del.Key, "updates/swap", confirm, 403, nil)
+	b.rest(del.Key, "models/delete/preview", folder, 200, &preview)
 	if preview.Token == "" || preview.Bytes <= 3 || len(preview.Files) != 2 || preview.SHA != updated {
 		t.Fatal("incomplete delete review")
 	}
 	remove := map[string]any{"Token": preview.Token, "ClientsClosed": true}
 	b.rest(read, "models/delete", remove, 403, nil)
 	b.rest(manage, "models/delete", remove, 403, nil)
-	b.rest(swap, "models/delete", map[string]string{"Token": preview.Token}, 400, nil)
+	b.rest(swap, "models/delete", remove, 403, nil)
+	b.rest(del.Key, "models/delete", map[string]string{"Token": preview.Token}, 400, nil)
 	b.call("delete/preview", folder, &preview, 200)
 	b.call("delete", map[string]any{"Token": preview.Token, "ClientsClosed": false}, nil, 400)
-	b.rest(swap, "models/delete", map[string]any{"Token": preview.Token, "ClientsClosed": true}, 409, nil)
-	b.rest(swap, "models/delete", remove, 200, nil)
-	b.rest(swap, "models/delete", remove, 409, nil)
+	b.rest(del.Key, "models/delete", map[string]any{"Token": preview.Token, "ClientsClosed": true}, 409, nil)
+	b.rest(del.Key, "models/delete", remove, 200, nil)
+	b.rest(del.Key, "models/delete", remove, 409, nil)
 	if _, err := os.Stat(filepath.Join(root, fixtureRepo)); !os.IsNotExist(err) {
 		t.Fatal("model folder not removed")
 	}

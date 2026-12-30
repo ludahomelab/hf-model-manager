@@ -245,6 +245,10 @@ func problem(w http.ResponseWriter, status int, msg string) {
 func failure(w http.ResponseWriter, err error) {
 	var upstream *hub.HTTPError
 	switch {
+	case errors.Is(err, download.ErrStorage):
+		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
+	case errors.Is(err, download.ErrDeleteChanged):
+		problem(w, 409, "The model or its files changed. Refresh Library and check the files and manifest before trying again.")
 	case errors.Is(err, download.ErrDeleteInterrupted):
 		problem(w, 409, "Deletion was interrupted. Keep clients closed, check storage and resume deletion in Library.")
 	case errors.Is(err, download.ErrDeleteJob):
@@ -255,20 +259,16 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 409, "Finish or roll back the interrupted swap in Updates first.")
 	case errors.Is(err, download.ErrDeleteBusy):
 		problem(w, 409, "Wait for verification, publication or other work on this model to finish, then try again.")
-	case errors.Is(err, download.ErrDeleteChanged):
-		problem(w, 409, "The model or its files changed. Refresh Library and check the files and manifest before trying again.")
 	case errors.Is(err, errSwap):
 		problem(w, 409, "Swap interrupted. Keep clients closed and review Updates in the web UI.")
 	case errors.Is(err, download.ErrToken):
 		problem(w, 400, "Hugging Face could not verify this token. Check it in your account and try again.")
 	case errors.Is(err, errSettings):
-		problem(w, 400, "Check the settings and try again. Keys need a name and only Manage keys can allow swaps.")
+		problem(w, 400, "Check the settings and try again. Keys need a name and only Manage keys can allow swaps or deletion.")
 	case errors.Is(err, download.ErrDestination):
 		problem(w, 400, "Check the server, topic and webhook URL. Use HTTPS for public destinations. HTTP requires a private or link-local IP address or a name ending in .local, .lan or .home.arpa.")
 	case errors.Is(err, download.ErrDelivery):
 		problem(w, 502, "Delivery failed. Check the address and permissions. For HTTP, make sure the name resolves to a LAN address. For HTTPS, check the certificate. Then try again.")
-	case errors.Is(err, download.ErrStorage):
-		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
 	case errors.Is(err, download.ErrConflict):
 		problem(w, 409, "This plan conflicts with existing files or a download. To extend an installed model, open Library and choose Add files. Otherwise check Downloads and review again.")
 	case errors.Is(err, download.ErrPublishing):
