@@ -53,19 +53,21 @@ func (s *server) rest(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routes := map[string]endpoint{
-		"/api/v1/models":        {"GET", false, false, s.library},
-		"/api/v1/jobs":          {"GET", false, false, s.jobs},
-		"/api/v1/updates":       {"GET", false, false, s.updates},
-		"/api/v1/verify":        {"GET", false, false, s.recovery},
-		"/api/v1/search":        {"GET", true, false, s.search},
-		"/api/v1/analyze":       {"GET", true, false, s.model},
-		"/api/v1/plans":         {"POST", true, false, s.plan},
-		"/api/v1/downloads":     {"POST", true, false, s.enqueue},
-		"/api/v1/jobs/control":  {"POST", true, false, s.control},
-		"/api/v1/updates/check": {"POST", true, false, s.checkUpdates},
-		"/api/v1/verify/start":  {"POST", true, false, s.startVerify},
-		"/api/v1/updates/stage": {"POST", true, false, s.stageUpdate},
-		"/api/v1/updates/swap":  {"POST", true, true, s.swapUpdate},
+		"/api/v1/models/delete/preview": {"POST", true, true, s.previewDelete},
+		"/api/v1/models/delete":         {"POST", true, true, s.deleteModel},
+		"/api/v1/models":                {"GET", false, false, s.library},
+		"/api/v1/jobs":                  {"GET", false, false, s.jobs},
+		"/api/v1/updates":               {"GET", false, false, s.updates},
+		"/api/v1/verify":                {"GET", false, false, s.recovery},
+		"/api/v1/search":                {"GET", true, false, s.search},
+		"/api/v1/analyze":               {"GET", true, false, s.model},
+		"/api/v1/plans":                 {"POST", true, false, s.plan},
+		"/api/v1/downloads":             {"POST", true, false, s.enqueue},
+		"/api/v1/jobs/control":          {"POST", true, false, s.control},
+		"/api/v1/updates/check":         {"POST", true, false, s.checkUpdates},
+		"/api/v1/verify/start":          {"POST", true, false, s.startVerify},
+		"/api/v1/updates/stage":         {"POST", true, false, s.stageUpdate},
+		"/api/v1/updates/swap":          {"POST", true, true, s.swapUpdate},
 	}
 	endpoint, ok := routes[r.URL.Path]
 	if !ok {

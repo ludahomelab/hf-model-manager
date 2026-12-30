@@ -38,6 +38,7 @@ type server struct {
 	analyses cache[hub.Analysis]
 	plans    cache[review]
 	swaps    cache[approval]
+	deletes  cache[deleteTicket]
 	restores cache[restoreTicket]
 	swapMu   sync.Mutex
 }
@@ -100,7 +101,7 @@ func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	files := http.FileServerFS(static)
-	for _, name := range []string{"app.js", "settings.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+	for _, name := range []string{"app.js", "delete.js", "settings.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
 		mux.Handle("GET /"+name, files)
 	}
 	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates", "/recovery", "/restore", "/notifications", "/settings"} {
@@ -137,6 +138,8 @@ func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (
 	mux.HandleFunc("POST /ui/schedule", respond(s.schedule))
 	mux.HandleFunc("POST /ui/check", respond(s.check))
 	mux.HandleFunc("POST /ui/update", respond(s.updateAction))
+	mux.HandleFunc("POST /ui/delete/preview", respond(s.previewDelete))
+	mux.HandleFunc("POST /ui/delete", respond(s.deleteModel))
 	mux.HandleFunc("POST /ui/swap", respond(s.swap))
 	mux.HandleFunc("GET /ui/state", respond(s.state))
 	mux.HandleFunc("POST /ui/connect", respond(s.connect))
@@ -242,6 +245,18 @@ func problem(w http.ResponseWriter, status int, msg string) {
 func failure(w http.ResponseWriter, err error) {
 	var upstream *hub.HTTPError
 	switch {
+	case errors.Is(err, download.ErrDeleteInterrupted):
+		problem(w, 409, "Deletion was interrupted. Keep clients closed, check storage and resume deletion in Library.")
+	case errors.Is(err, download.ErrDeleteJob):
+		problem(w, 409, "Cancel the unfinished job in Downloads or let it finish before deleting this model.")
+	case errors.Is(err, download.ErrDeleteStage):
+		problem(w, 409, "Discard the staged files or finish the swap in Updates first.")
+	case errors.Is(err, download.ErrDeleteSwap):
+		problem(w, 409, "Finish or roll back the interrupted swap in Updates first.")
+	case errors.Is(err, download.ErrDeleteBusy):
+		problem(w, 409, "Wait for verification, publication or other work on this model to finish, then try again.")
+	case errors.Is(err, download.ErrDeleteChanged):
+		problem(w, 409, "The model or its files changed. Refresh Library and check the files and manifest before trying again.")
 	case errors.Is(err, errSwap):
 		problem(w, 409, "Swap interrupted. Keep clients closed and review Updates in the web UI.")
 	case errors.Is(err, download.ErrToken):
@@ -329,9 +344,10 @@ func (s *server) library(*http.Request) (any, error) {
 	models, err := c.Models()
 	models = slices.DeleteFunc(models, func(m download.Manifest) bool { return m.Library != info.LibraryID })
 	return struct {
-		Models []download.Manifest
-		Mount  download.Mount
-	}{models, info.Mount}, err
+		Models   []download.Manifest
+		Mount    download.Mount
+		Deleting []string
+	}{models, info.Mount, q.Deleting()}, err
 }
 
 func (s *server) search(r *http.Request) (any, error) {
@@ -350,16 +366,17 @@ func (s *server) search(r *http.Request) (any, error) {
 }
 
 type modelPage struct {
-	ID         string
-	Analysis   hub.Analysis
-	Refs       hub.Refs
-	Installed  *download.Manifest
-	Parameters int64
-	Targets    []string
+	ID              string
+	Analysis        hub.Analysis
+	Refs            hub.Refs
+	Installed       *download.Manifest
+	InstalledFolder string
+	Parameters      int64
+	Targets         []string
 }
 
 func (s *server) model(r *http.Request) (any, error) {
-	_, c, err := s.active()
+	queue, c, err := s.active()
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +423,10 @@ func (s *server) model(r *http.Request) (any, error) {
 				rev.RefKind = "tag"
 			}
 		}
+	}
+	page.InstalledFolder, err = queue.InstalledFolder(rev)
+	if err != nil {
+		return nil, err
 	}
 	a, err := s.hub.Analyze(r.Context(), rev)
 	if err != nil {

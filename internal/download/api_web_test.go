@@ -186,4 +186,29 @@ func TestAgentWorkflow(t *testing.T) {
 	if raw, err := os.ReadFile(filepath.Join(root, fixtureRepo, weight)); err != nil || string(raw) != "new" {
 		t.Fatal("confirmed swap failed")
 	}
+
+	folder := map[string]string{"Folder": fixtureRepo}
+	var preview struct {
+		Token string
+		download.DeletePlan
+	}
+	for _, k := range []string{read, manage} {
+		b.rest(k, "models/delete/preview", folder, 403, nil)
+	}
+	b.rest(swap, "models/delete/preview", folder, 200, &preview)
+	if preview.Token == "" || preview.Bytes <= 3 || len(preview.Files) != 2 || preview.SHA != updated {
+		t.Fatal("incomplete delete review")
+	}
+	remove := map[string]any{"Token": preview.Token, "ClientsClosed": true}
+	b.rest(read, "models/delete", remove, 403, nil)
+	b.rest(manage, "models/delete", remove, 403, nil)
+	b.rest(swap, "models/delete", map[string]string{"Token": preview.Token}, 400, nil)
+	b.call("delete/preview", folder, &preview, 200)
+	b.call("delete", map[string]any{"Token": preview.Token, "ClientsClosed": false}, nil, 400)
+	b.rest(swap, "models/delete", map[string]any{"Token": preview.Token, "ClientsClosed": true}, 409, nil)
+	b.rest(swap, "models/delete", remove, 200, nil)
+	b.rest(swap, "models/delete", remove, 409, nil)
+	if _, err := os.Stat(filepath.Join(root, fixtureRepo)); !os.IsNotExist(err) {
+		t.Fatal("model folder not removed")
+	}
 }

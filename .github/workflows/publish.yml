@@ -2,8 +2,8 @@ name: Publish container
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -17,18 +17,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The release event SHA is the commit the tag pointed to at publication.
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Select image tags
         id: image
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
           tags=("$IMAGE:sha-${GITHUB_SHA:0:7}")
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[A-Za-z0-9_][A-Za-z0-9_.-]{0,125}$ ]]
-            version=${GITHUB_REF_NAME#v}
-            [[ "$version" != latest ]]
-            tags+=("$IMAGE:$GITHUB_REF_NAME" "$IMAGE:$version" "$IMAGE:latest")
+          if [[ "$GITHUB_EVENT_NAME" == release ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[A-Za-z0-9_][A-Za-z0-9_.-]{0,125}$ || "$RELEASE_TAG" == vlatest ]]; then
+              echo "::error::Use a valid version tag such as v0.1.0. The tag vlatest is reserved."
+              exit 1
+            fi
+            tags+=("$IMAGE:$RELEASE_TAG" "$IMAGE:${RELEASE_TAG#v}")
+            if [[ "$PRERELEASE" == false ]]; then
+              tags+=("$IMAGE:latest")
+            fi
           else
             tags+=("$IMAGE:manual-$GITHUB_RUN_NUMBER")
           fi

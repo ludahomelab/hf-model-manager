@@ -1,8 +1,140 @@
 # HF Model Manager • handoff
 
-**Milestone 9 ready for review.** Based on merged PR #8 at eb841fc. See [README.md](README.md) for the Unraid 7 install, [template](unraid/my-hf-model-manager.xml), storage layout, client setup, security and release steps. No image published or package visibility changed. The default template needs a public GHCR package with a latest tag.
+**Milestone 10 ready for review.** Based on merged PR #9 at e934c22. The [requirements audit](#milestone-10-requirements-audit) lists 89 checks and gaps. See the [31-step hardware checklist](TEST-CHECKLIST.md), [Light and Dark screenshots](docs/review/milestone-10) and [API permissions](API.md#connect-safely).
 
-**Next task only is milestone 10.** Audit the requirements and produce TEST-CHECKLIST.md. Repeat measurements on target hardware. One feature gap for review is that the app removes discarded or superseded files but has no standalone control to delete a whole installed model. Preserve read-only SMB access. No blocking questions for packaging.
+**Upgrade note.** Existing Manage keys with swap permission can also permanently delete a reviewed model. Review those clients before upgrade. Revoke and replace any key that should only stage changes. Deletion removes the catalog restore entry. A fresh confirmation is required after an interruption.
+
+## Milestone 10 checks and findings
+
+- First confirmed `~/.local/bin/go` and `go1.26.12 linux/amd64`. Passed `go test -count=1 ./...`, `go test -race -count=1 ./...`, `go vet ./...`, `go build ./...`, a CGO-disabled build, `go mod verify`, JavaScript syntax checks, disposable `go run ./cmd/hf-model-manager` smoke and whitespace checks. The default suite lists 124 top-level tests. All 15 REST routes match API.md and its Bash blocks pass syntax checks. Combined Go statement coverage was 82.7%.
+- Tested a real stalled addition after preview, queued and staged jobs, a failed swap, changed content or manifest, mismatched catalog rows, replacement files, disappearing marker, extras, a symlink, a still-open reader and a recreated path. Simulated failure after each of three unlinks and during final catalog completion. Closed and reopened SQLite and the queue before fresh confirmation. Each replay finished with only the intended entries removed.
+- End-to-end API tests require a Manage key with explicit swap access for both review and execution, separate UI and API tickets, explicit client confirmation and single use. Chromium exercised Library, model details, cancel, disabled confirmation, injected interruption, resume and retained files. Captured five Light/Dark pairs.
+- `docker build -t hf-model-manager:local .` passed. A bridge run with disposable binds on the same device returned 503 without writing a marker. The successful runs used a disposable models bind and an independent tmpfs for appdata. Checked the static amd64 binary, startup guards, default and alternate credentials and file modes. The initial browser measurement reached setup before initialization. The repeat waited for readiness and a settled library view. In a fresh container with empty appdata, Chromium then adopted the 2.5 GiB fixture, reviewed both files, confirmed deletion and verified an empty Library. The model folder was gone and the library marker remained.
+- PR #10 follow-up switched automatic publication to `release.published`. Verified GitHub’s [release event documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#release) and updated the [browser instructions](README.md#publishing-the-image) and checklist step 1. Actionlint 1.7.12 passed. Ran the workflow’s Bash tag step locally against 17 cases covering stable releases, prerelease flags independent of suffix, manual dispatch, length boundaries, invalid names and reserved `vlatest`. Repeated Go tests with and without the race detector, vet, build, disposable server smoke, Docker build and disposable bind checks. All passed. No tag, release, package publication or visibility change. No required domains blocked. No live model transfers, real secrets, LAN access or external notifications.
+
+### Resource measurements
+
+| Phase | Seconds | RSS start → end (MiB) | Peak RSS (MiB) | Final anonymous / file RSS (MiB) | Mean CPU | Peak CPU (1 s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle, UI closed | 300.005 | 16.54 → 16.54 | 16.54 | 4.45 / 12.06 | 0.003% | 1.00% |
+| Idle, Chromium Library open | 300.003 | 17.85 → 17.85 | 17.85 | 5.13 / 12.69 | 0.003% | 1.00% |
+| Mocked 2.5 GiB download and publication | 49.236 | 20.54 → 30.81 | 30.81 | 16.91 / 13.87 | 106.163% | 118.06% |
+| Verify the installed file | 32.916 | 30.81 → 30.39 | 30.82 | 16.49 / 13.87 | 35.090% | 64.09% |
+
+Measured only the manager process under rootless Docker, with 100% equal to one logical CPU. Each idle run recorded one 10 ms tick. Both initialized idle runs lasted five minutes after warmup. No browser requests during 318 seconds on Library. The mock server streamed one 2,560 MiB file over loopback TLS. The separate verify pass used a 128 MiB/s limit. See [method and environment](DESIGN.md#measured-resource-use) for process sampling, host contention and unavailable cgroup counters. These results do not predict Unraid throughput.
+
+## Milestone 10 requirements audit
+
+This covers the milestone sequence, the decisions below, [AGENTS.md](AGENTS.md) and [DESIGN.md](DESIGN.md). **Met** means the implementation or deliverable has evidence here. **Partially met** identifies a specific missing behavior or external validation. **Not met** marks an absent capability or a test that could not be performed. Test names refer to Go tests, source paths are relative to `internal/` unless indicated, and checklist numbers refer to [TEST-CHECKLIST.md](TEST-CHECKLIST.md). Hardware acceptance is separate from software coverage.
+
+### Host, research and model selection
+
+| Milestone and requirement | Status | Evidence and remaining gap |
+| --- | --- | --- |
+| 1 · Research current tools and protocol, record design and handoff | Met | [RESEARCH.md](RESEARCH.md), DESIGN.md and the decision log. Links and public metadata checks recorded below. |
+| 1 · One low-idle service with embedded UI, no helper service or cron | Met | `cmd/hf-model-manager`, Dockerfile, `web/server.go`, `download/schedule.go`. Benchmark helpers are external test tools. |
+| 1 · Dedicated Unraid 7, exclusive local SSD btrfs RAID 0 and independent appdata | Partially met | README storage instructions, XML and `TestStorageIsolation`. The app can enforce separate devices and mounts. Only the operator can confirm physical pools and share exclusivity, steps 3–5. |
+| 1 · Read-only SMB on three operating systems, local runtimes and direct model discovery | Partially met | README client table and raw file layout. No real Samba clients or inference runtimes here, steps 10–13 and 20. |
+| 1 · Port avoids common 8080 conflicts | Met | 18473 in main, XML, README and the Docker bridge run. |
+| 1 · Privacy, no vendored projects, no secrets, no personal deployment assumptions | Met | AGENTS.md, project identity, generic screenshots and staged diff review. Previous history review recorded under milestone 9. |
+| 2 · Paged query, direct repo, All, GGUF, MLX and safetensors filters | Met | `TestSearch`, `TestWebSearchThroughDownload`, `web/assets/app.js`. |
+| 2 · Refs, branch and tag choice, full commit resolution and recursive tree | Met | `TestBranchPinning`, `TestRejectUnpinnedOrUnsafeTree`, `hub/client.go`. |
+| 2 · Bounded same-origin renamed-repo redirects with canonical ID | Met | `TestRenamedRepo` and `TestRejectUnsafeAPIRedirects`. |
+| 2 · Bounded pinned configs, cards and trusted LFS/Xet delivery | Met | `TestPinnedConfigRedirect`, `TestMetadataDeliveryRedirects`, `web/assets/model.js`. |
+| 2 · GGUF groups, multiple quants, shards, hints and labelled RAM or VRAM estimates | Met | `TestGGUF`, `hub/choices.go`, `web/assets/model.js`. Estimates cover weights plus working allowance, excluding KV cache. |
+| 2 · Incomplete quant, component or index isolated with a reason | Met | `TestIncompleteQuantIsIsolated`, `TestBrokenComponentIsIsolated`, `TestTransformersIndex`. |
+| 2 · Transformers and MLX config, LoRA base, rank and targets, GPTQ/AWQ quantization | Met | `TestTransformersIndex`, `TestLoRA`, `TestQuantized`, `hub/analysis.go`. |
+| 2 · Parameter totals when absent from Hub metadata | Partially met | `hub/analysis.go` uses supplied totals. No tensor-header fallback. Unknown counts stay blank. |
+| 2 · Companions, loading files at any size, optional media, archives, imatrix and other files above 64 MiB | Met | `TestDirectoryMetadata`, `TestLargeLoadCompanions`, `TestOptionalCompanions` and `TestCompanionBoundaryAndMedia`. |
+| 2 · Diffusers subsets, variants, indexes, exact picks and partial-pipeline warning | Met | `TestDiffusers`, `TestReapplyComponentAndVariant`, `TestReapplyIndexAndOptionalExtras` and `web/assets/model.js`. |
+| 2 · Gated and private errors, 429, actionable browser access guidance | Partially met | `TestHTTPErrors`, `TestGatedHubAccessAndTokenPrivacy`. Browser groups 401 and 403 and has no direct access-request link. |
+
+### Transfer integrity, storage and recovery records
+
+| Milestone and requirement | Status | Evidence and remaining gap |
+| --- | --- | --- |
+| 3 · Separate mount, capacity and identity preview, exclusive confirmed marker creation | Met | `TestMountConfirmation`, `TestWebSetupConfirmation` and same-device Docker refusal. Test-only inspector is internal, with no startup bypass. |
+| 3 · Fail closed on missing share, swapped marker or changed identity, tolerate growth | Met | `TestShareDisappears`, `TestMarkerReplacement`, `TestGrowingPoolKeepsSession`. |
+| 3 · Pin trusted requests, strip credentials on redirects, refresh expired delivery URLs | Met | `download/source.go`, `TestRedirectsAndBackoff` and `TestRejectContradictoryOrUntrustedResponse`. |
+| 3 · Explicit rejection of private DNS destinations on Hub requests | Partially met | `hub/client.go` restricts HTTPS hostnames. Hub connections do not separately filter resolved addresses. LAN notification checks have a separate policy. |
+| 3 · Tree digest selection, contradictory metadata refusal, length and final hash verification | Met | `TestGitHashAndMultipleFiles`, `TestHashMismatchStopsEntireSelection`, `TestUnpinnedJobRejected` and the pinned Xet result below. |
+| 3 · Fallback for missing tree digests | Not met | `hub/client.go` rejects files without a usable payload digest. There is no second lookup. This fails closed. |
+| 3 · Parallel file queue, exclusive sibling parts, no persistent model cache or cross-device copies | Met | Two slots in `download/queue.go`, `download/transfer.go`, `TestPublicationErrors` and `TestDoNotReplaceConcurrentFile`. |
+| 3 · Sync file and parent before checkpoint, reconcile and rehash prefix after restart | Met | `TestRestartDuringDownload` and `TestPauseFlushesUnsyncedBatch`. |
+| 3 · Require exact 206, refuse full 200 or invalid 416 on resume | Met | `TestResumeResponses`. Unsafe responses retain the part. Starting over requires cancel and requeue. |
+| 3 · Pause, resume and cancel only owned unpublished parts | Met | `TestCancelDuringTransfer`, `TestCancelDuringPublication` and `TestWebLiveControl`. |
+| 3 · Durable publication, local rename with no overwrite, sync and hard stop on EXDEV | Met | `TestPublicationErrors`, `TestRecoveryAfterRename` and `TestPublicationAndSwapRespectUmask`. |
+| 3 · Reservations across jobs, 1 GiB default margin, ENOSPC after approval | Met | `TestSpaceReservation`, `TestCustomMargin`, `TestDiskFullAtSync`, `TestWebTooLargeToFit`. |
+| 3 · Peak overhead explanation and measured metadata | Partially met | DESIGN space formulas, preview and statfs. The UI does not itemize filesystem metadata allocation. |
+| 3 · Long jittered retry, Retry-After, RateLimit, persisted cooldown and reset on progress | Met | `TestTwoMinuteOutage`, `TestRetryDeadlineSurvivesRestart`, `TestRateLimitBeyondRetryWindow`, `TestDurableProgressRestartsRetryWindow` and `TestRetryResetRequiresCommittedBytes`. |
+| 3 · Live Xet and single-stream comparison under 1 GB | Met | Milestone 3 below records hashes, 538,178,856 transferred bytes and both speeds. No public model bytes this task. |
+| 3 · Optional parallel ranges | Not met | Explicitly deferred beyond milestone 10. Step 30 measures one stream on the actual connection before a decision. |
+| 4 · Pure Go SQLite, single writer and lock, WAL FULL, versioned schema and library pairing | Met | `TestCatalogDurabilityAndPairing`, `TestRetentionMigrationFromV1`, `download/migrate.go` and the CGO-disabled build. |
+| 4 · Persistent job store, one-time JSON migration and retirement | Met | `TestFileStoreMigration`, `TestLegacyAdditionsShareOneFolder`. |
+| 4 · Separate installed rows, exact picks, file metadata, policy and pending work | Met | `download/catalog.go`, `download/manifest.go` and `TestBranchPinning`. |
+| 4 · Readable revision folders, plain real files and nested GGUF path mapping | Met | `download/paths.go` and `TestWebSearchThroughDownload`. Other formats retain their required hierarchy. |
+| 4 · Collision protection, SMB compatibility and OS clutter | Partially met | `download/paths.go` rejects traversal, reserved names and normalized collisions. `TestDeleteListedFiles` preserves clutter. Conflicts lack a specific SMB naming warning in the UI. |
+| 4 · Disclose repeated payloads across independent branches | Partially met | Review shows each path and cost. There is no cross-install digest comparison or duplicate warning. |
+| 4 · Synced manifest last and atomic catalog completion with crash replay | Met | `TestCrashBeforeCatalogCommit` and `TestRecoveryAfterRename`. |
+| 4 · Additive plans reuse matching requested files and avoid reading unselected payloads | Met | `TestAdditiveDownload`, `TestAdditiveConflicts` and `TestAdditiveSkipsUnselectedPayloads`. |
+| 4 · Exact catalog-only restore plans and per-model manifest import with optional hash verification | Met | `TestRestoreAfterPoolLoss`, `TestRebuildFromManifests`, `TestRebuildSkipsDamagedModel` and `TestRebuildAbortsOnDatabaseFailure`. |
+| 4 · SQLite online backup and safe retention of newest N, default seven | Met | `TestOnlineBackupRoundTrip`, `TestBackupRetention`. These are Go catalog operations. There is no scheduled backup or browser backup button. |
+
+### Browser, tracking and maintenance
+
+| Milestone and requirement | Status | Evidence and remaining gap |
+| --- | --- | --- |
+| 5 · Main program, embedded assets, no CDN, strict CSP, escaped model cards | Met | `cmd/hf-model-manager`, `TestBrowserBoundary`, `TestWebSearchThroughDownload` and `web/assets/model.js`. |
+| 5 · DNS rebinding, bridge IP literals, exact allowed names, Origin and CSRF checks | Met | `TestHostGuard`, `TestHostConfiguration`, `TestBridgeHost` and `TestBrowserBoundary`. |
+| 5 · First run and marker adoption with confirmation and skipped entries | Met | `TestWebSetupConfirmation`, [adoption report](docs/review/milestone-5/adopt-report.png). |
+| 5 · Paged search, card, revision picker, type summary, choices, disabled reasons, extras and raw picks | Met | `TestWebSearchThroughDownload`, `TestInconsistentPartsHaveNoMissingCount`, [picker screenshots](docs/review/milestone-5). |
+| 5 · Running sizes, components and exact dry run with paths, writes, reuse, reservations and margin | Met | `TestWebTooLargeToFit`, `TestReviewExpiryAndBounds`, `web/assets/model.js` and [components](docs/review/milestone-5/components.png). |
+| 5 · Add files at installed commit and preserve navigation through review | Met | `TestWebSearchThroughDownload` and [add files](docs/review/milestone-5/add.png). |
+| 5 · Downloads states, speed, problems, controls, noncancelable publication and active-only SSE | Met | `TestWebLiveControl`, `TestProblemSurvivesRestartAndClearsOnResume`, `TestCancelDuringPublication`, `web/assets/app.js`. |
+| 5 · Installed folder, commit, files, sizes and pool capacity versus library total | Met | [Library](docs/review/milestone-10/library.png), `web/server.go`. |
+| 6 · Optional interval and server time, one missed run, spaced requests and 429 cooldown | Met | `TestMissedScheduleRunsOnce`, `TestCheckRateLimits`, `TestLastAllowedCheckResponse`, `download/schedule.go`. |
+| 6 · API and catalog only, no reads of models during check | Met | `TestCheckUsesOnlyCatalogAndAPI`. |
+| 6 · Independent ref tracking, fixed tags and commits, pin and ignore one SHA | Met | `TestBranchPinning`, `TestLegacyTagIdentifiedOnce` and `download/updates.go`. |
+| 6 · Map existing picks across re-splits, new shards, variants, indexes and extras | Met | `TestReapplyQuantAndRawPicks`, `TestReapplyComponentAndVariant`, `TestReapplyIndexAndOptionalExtras`. |
+| 6 · Changed, new, removed and excluded files with sizes, transfer, net and peak bytes | Met | `hub/updates.go`, `web/assets/updates.js` and [Updates](docs/review/milestone-6/updates.png). |
+| 6 · Changed-only verified staging, no visible new subdirectories, rollback and discard | Met | `TestStageAndDiscard`, `TestNewSubdirectoryHiddenUntilSwap`, `TestInterruptedRollback`. |
+| 6 · Confirmation for every client, fresh approval, retained originals, journal and red interruption state | Met | `TestWebStagedUpdateNeedsFreshConfirmation`, `TestSwapInterruptedAtEveryRename`, `TestSwapCatalogDecisionAndCleanupRecovery`, [interruption](docs/review/milestone-6/interrupted.png). |
+| 6 · Staged total, reminder days, individual and bulk discard, one swap-all confirmation and isolation | Met | `TestRevisionOnlySwapAndStagedTotals`, `TestStagedReminderAndInterruptedSwap`, `TestSwapBatchAndOpenReader`, `web/assets/updates.js`. |
+| 6 · Actual free space after swap and delayed reader warning | Met | `download/swap.go` and `TestSwapBatchAndOpenReader`. A real SMB reader is a separate host test, step 20. |
+| 6 · Auto, Light, Dark, local preference, blocked-storage fallback, pre-paint script and contrast | Met | `web/assets/theme.js`, `TestThemeContrast` and [paired screens](docs/review/milestone-6). |
+| 7 · Empty replacement pool, fresh pairing, selectable exact restores, capacity and unavailable commits | Met | `TestReplacementRechecksEmptyMount`, `TestWebReplacementRestoreAndVerify`, `TestRestorePreviewCommitUnavailable`. |
+| 7 · Optional scheduled verification, throttling, pause, cancel and reports | Met | `TestVerifyMissedSchedule`, `TestThrottledVerifyPauseAndCancel`, `TestVerifyAndTargetedRepair` and [Recovery](docs/review/milestone-7/recovery.png). |
+| 7 · Missing, truncated and changed files, staged targeted repair, adoption and safe rollback | Met | `TestVerifyAndTargetedRepair`, `TestAdoptAlreadyCorrectedModel`, `TestRepairRefusesReplacedFile`. |
+| 7 · ntfy, optional bearer, JSON webhook, Send test, write-only secrets and LAN HTTP limits | Met | `TestNotificationSecretsAndNtfy`, `TestNotificationSettingsWriteOnly`, `TestLANNotificationDelivery`, `TestNotificationHTTPAddressPolicy`. |
+| 7 · Update, job outcome, verification, staged reminder, interrupted swap, storage and token events | Met | `TestNotificationsOnceAndRestart`, `TestDownloadFailureAndRecoveryNotify`, `TestRestartAlertsOnInterruptedJournal`, `TestStagedReminderAndInterruptedSwap`, `TestTokenRejectionRequiresWhoamiAndDeduplicates`. |
+| 7 · Per-occurrence dedupe, bounded async delivery, retries and drop counts | Met | `TestDeadWebhookIndependentOfDownload`, `TestNotificationQueueBounds` and `download/notify.go`. |
+
+### Access, packaging and final acceptance
+
+| Milestone and requirement | Status | Evidence and remaining gap |
+| --- | --- | --- |
+| 8 · Reproducible Go setup | Met | `scripts/codex-install.sh` and AGENTS.md. The initial path and version check passed. |
+| 8 · Test Hub identity and role, gated access, write-only token and one rejection event | Met | `TestGatedHubAccessAndTokenPrivacy`, `TestTokenRejectionRequiresWhoamiAndDeduplicates` and `download/token.go`. |
+| 8 · Optional Argon2id password, banner, secure cookie policy, login limits, expiry and sign-out | Met | `TestPasswordLifecycle`, `web/auth.go`, `download/access.go` and [login](docs/review/milestone-8/login.png). |
+| 8 · One-shot template password reset and rearming | Met | `TestPasswordLifecycle`, README and XML. Real template restart covered by step 26. |
+| 8 · Named one-time keys, last use and revocation, Read versus Manage and swap opt-in | Met | `TestKeyScopesAndRevocation`, `TestAgentWorkflow` and `web/assets/settings.js`. Existing opted-in keys now also permit deletion. |
+| 8 · Separate JSON Bearer API, errors, CORS off, UI-only recovery and discard | Met | `web/api.go` and `TestKeyScopesAndRevocation`. |
+| 8 · curl for every endpoint and an agent example for checking, staging and reporting | Met | [API.md](API.md) and `TestAgentWorkflow`. |
+| 8 · Settings for access, storage, schedules, notifications, default theme and read-only startup values | Met | `web/settings.go`, `web/assets/settings.js` and [Settings](docs/review/milestone-8). |
+| 9 · Static amd64 image, CA roots, zone data, PUID/PGID, UMASK and non-root runtime | Met | Dockerfile, `cmd/hf-model-manager`, disposable container checks and the measurements above. |
+| 9 · Uploadable Unraid XML, bridge, paths, variables, WebUI and fallback manual form | Met | [Template](unraid/my-hf-model-manager.xml), README and RESEARCH.md. Physical installation remains steps 3–5. |
+| 9 · GHCR only via manual dispatch or published versioned releases, immutable action pins | Met | [.github/workflows/publish.yml](.github/workflows/publish.yml) pins checkout to the event SHA. Only stable releases update `latest`. |
+| 9 · GUI guide, exclusive share, SMB restrictions, app deletion, no LM Studio downloads and registry visibility | Met | [README.md](README.md) covers public pulls and the first private package. |
+| 10 · Delete from Library and model details with full review, bytes and mandatory shutdown checkbox | Met | `web/assets/delete.js`, `web/assets/model.js`, `TestAgentWorkflow` and [confirmation](docs/review/milestone-10/delete.png). |
+| 10 · Delete only catalog and manifest matches, keep unknown entries and prune empty model folders | Met | `TestDeleteListedFiles`, `TestDeleteRechecksOwnership`, `TestDeleteResumePreservesRecreatedPath` and [retained files](docs/review/milestone-10/deleted.png). |
+| 10 · Block live jobs, staged files and interrupted swaps, including a job started after preview | Met | `TestDeleteBlockedByWork`, `TestDeleteConfirmationDuringAddition` and recovery messages in `web/server.go`. |
+| 10 · Durable cursor, manifest last, atomic catalog completion, visible resume and delayed space | Met | `TestDeleteRestart`, `TestDeleteListedFiles`, [interrupted](docs/review/milestone-10/interrupted-dark.png) and [resume](docs/review/milestone-10/resume-dark.png). |
+| 10 · Explicit API permission and fresh delete confirmation | Met | `TestAgentWorkflow` checks both scopes, UI/API separation, missing confirmation and replay. API.md covers both endpoints. |
+| 10 · Browser release instructions and event verification | Met | README, RESEARCH.md and checklist step 1 cover one `release` run on publication, prereleases and the manual fallback. The first real GHCR publication remains a maintainer check. |
+| 10 · Full local checks, Docker build and disposable bind runs | Met | Commands and results above. No real production data or external delivery endpoints used. |
+| 10 · Idle, multi-GB transfer and verification CPU and RAM measurements | Partially met | Process samples above. Rootless Docker lacks per-container cgroup accounting. Target hardware measurements remain steps 29–30. |
+| 10 · Numbered hardware acceptance plan with expected results | Met | [TEST-CHECKLIST.md](TEST-CHECKLIST.md) covers release through recovery, performance and cleanup. |
+| 10 · Real Unraid power loss, array stop, btrfs allocation and SMB interruption tests | Not met | Cloud bind mounts and fault injection cannot certify those conditions. Use steps 20–23 and 27–30 on disposable hardware. |
 
 ## Milestone 9 checks and findings
 
@@ -99,9 +231,14 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 
 ## Decision log
 
+- Keep deletions resumable and explicitly confirmed. Filesystem operations cannot join a SQLite transaction. Schema v6 records the installation, identities and cursor before unlinking. Sync each parent before advancing the cursor, drop the manifest last and commit the receipt with the removal of installed rows. Only empty managed directories can be pruned. Preserve user files and old job history.
+- Recheck remaining digests on confirmation to avoid deleting a same-size replacement. This deliberately costs a full read of the remaining payload before deletion. Preview only inspects identities and sizes plus the manifest. Use statfs for free space because a reader can retain unlinked data.
+- Use the requested per-key swap opt-in for deletion. Keep previews short-lived and separate between UI and REST. No automation can delete with ordinary Manage permission.
+- Use `release.published` as the only automatic trigger. Publishing from the browser works with new and existing tags and avoids a second build on a tag push. Pin the event commit, validate the release tag and reserve `latest` for releases with the prerelease flag cleared. Manual dispatch keeps its independent tags.
+
 - Ship a single static binary in scratch with embedded time zones, public CA roots and no recurring healthcheck. Avoid idle probes. Drop group and user privileges before accessing either path. Apply UMASK during both file creation and explicit permission changes.
 - Distribute one XML under unraid/ for upload to the saved user templates directory. The 7.3 GUI disables the former template repository downloader. Keep a complete manual form as fallback. Use a public GHCR package for anonymous pulls after the maintainer explicitly changes visibility.
-- Restrict publication to manual dispatch or pushed version tags. Keep latest exclusive to tag pushes so trial builds cannot unexpectedly update installed containers. Use a pinned action revision for each workflow step.
+- Pin each workflow action to a reviewed commit. Keep manual trial builds isolated from installed containers tracking `latest`.
 
 - Use a single optional web password with Argon2id (64 MiB, three passes, one lane) and a minimum of 12 characters. Serialize hashing to bound memory and throttle after five failed attempts in five minutes per peer. Use 12-hour in-memory sessions so restart, sign-out or a password change can revoke access. A reverse proxy shares the limit across clients.
 - Consume RESET_PASSWORD=1 once in the same transaction as the password reset. Require a start without it to rearm, so an unchanged template cannot repeatedly clear a replacement password. The UI stays accessible to anyone who can reach it during recovery. Password reset leaves API keys intact.
@@ -177,7 +314,7 @@ Total public model data was 538,178,856 bytes including both large passes and fi
 - Private token file, hashed UI/API credentials and origin checks separate browser and API access.
 - Optional redacted notifications and built-in timers remove dependence on external scripts.
 - Unraid XML with explicit IDs, mask and timezone supports SMB ownership and GUI setup.
-- Manual or v* tag publication keeps ordinary merges from shipping images.
+- Ordinary pushes and merges leave GHCR untouched.
 
 ## Validation and open hardware checks
 
@@ -187,8 +324,6 @@ Limits for later work: estimates exclude KV cache and runtime costs. Unknown par
 
 Milestone 1 checked 28 research links successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. There was no test suite in milestone 1. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to a personal LAN here.
 
-## Remaining sequence and acceptance checks
+## Next work and open checks
 
-10. Audit all host and feature requirements, full tests, CPU/RAM measurements and numbered TEST-CHECKLIST.md with exact expected results for Unraid install, Mac/Windows SMB, LM Studio, open clients, power cuts, restoration and image build.
-
-Use mock Hub and temporary share. Cover multiple GGUF quants, partial Diffusers, branch isolation, gated errors, rate limiting, changed-only updates, ignore/pin, interrupted updates, restart and missing-share resume, open-reader swap, restore and corrupt-file detection. Keep public ungated live transfers under 1 GB total.
+Stop for milestone 10 review. No blocking questions for this PR. Before release review existing swap-enabled API keys, follow [the hardware checklist](TEST-CHECKLIST.md) on disposable pools and record the real host results. Review partial and unmet items in the audit separately. Keep parallel ranges off and unimplemented until after the target single-stream measurement. No image or tag was published during this task.

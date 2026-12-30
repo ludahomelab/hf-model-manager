@@ -292,7 +292,14 @@ progress::-moz-progress-bar {background:var(--accent)}
 .libraryItem .between>.row,.job .between:first-child .row {flex-wrap:nowrap;gap:13px}
 .path {margin:14px 0;overflow-wrap:anywhere}
 .libraryActions {position:relative;border-top:1px solid var(--edge);padding-top:14px}
-.libraryActions>.button {position:absolute;right:0;top:14px}
+.libraryActions>.row {position:absolute;right:0;top:14px}
+@media (max-width:540px) {
+  .libraryActions>.row {position:static;margin-top:10px}
+}
+.deleteFiles {max-height:28vh;overflow:auto;margin-block:12px}
+.deleteFiles .metric {border-bottom:1px solid var(--edge)}
+.deleteFiles .metric strong {flex-shrink:0}
+.deleteFiles .filename {white-space:pre-wrap}
 .files>summary {width:fit-content;padding:7px 0;gap:6px;color:var(--accent)}
 .files summary:hover {background:var(--clear)}
 .files>.file {margin-top:6px}

@@ -55,6 +55,7 @@ type Queue struct {
 	release     func()
 	jobs        map[string]*entry
 	planning    map[string]bool
+	deleting    map[string]string
 	planners    sync.WaitGroup
 	lib         *Library
 	store       Store
@@ -122,6 +123,9 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 	q.free = func() (uint64, error) {
 		m, err := describe(lib.dir)
 		return m.Available, err
+	}
+	if err := q.loadDeletions(); err != nil {
+		return nil, err
 	}
 	jobs, err := store.Load()
 	if err != nil {
@@ -212,6 +216,9 @@ func validateJob(j Job, library string) error {
 func (q *Queue) unique(e *entry) error {
 	if e.State == Complete || e.State == Canceled {
 		return nil
+	}
+	if q.deleting[folded(modelDir(e.Revision))] != "" {
+		return ErrDeleteInterrupted
 	}
 	for _, other := range q.jobs {
 		if other.State != Complete && other.State != Canceled && folded(modelDir(e.Revision)) == folded(modelDir(other.Revision)) {
