@@ -52,6 +52,8 @@ type entry struct {
 // Queue serializes checkpoint and reservation changes, never network reads.
 // A single queue owns a library. Close it before closing the library or store.
 type Queue struct {
+	interrupted map[string]bool
+	inbox       inbox
 	mu          sync.Mutex
 	release     func()
 	jobs        map[string]*entry
@@ -116,6 +118,7 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 	q := &Queue{
 		publishMode: 0664 &^ options.Umask,
 		release:     sync.OnceFunc(store.session.Unlock),
+		interrupted: make(map[string]bool),
 		planning:    make(map[string]bool),
 		lib:         lib, catalog: store, store: store, margin: uint64(options.Margin), jobs: map[string]*entry{},
 		slots: make(chan struct{}, 2), source: src, interval: checkpointInterval,
@@ -126,6 +129,9 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 		return m.Available, err
 	}
 	if err := q.loadDeletions(); err != nil {
+		return nil, err
+	}
+	if err := q.loadAdoptions(); err != nil {
 		return nil, err
 	}
 	jobs, err := store.Load()
@@ -175,6 +181,7 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 			q.catalog.notifications.interrupted(e.Job)
 		}
 	}
+	q.startInbox()
 	opened = true
 	return q, nil
 }
@@ -400,6 +407,7 @@ func (q *Queue) interrupt(id string, cause error) error {
 }
 
 func (q *Queue) Close() {
+	q.stopInbox()
 	if q.Verify != nil {
 		q.Verify.close()
 	}

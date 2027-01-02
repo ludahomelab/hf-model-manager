@@ -78,16 +78,17 @@ function apiKeys(d){
   const scope=h('select',null,h('option',{value:'read'},'Read'),h('option',{value:'manage'},'Manage'))
   const swap=h('input',{type:'checkbox'})
   const del=h('input',{type:'checkbox'})
-  const warning=h('div','notice',h('label','check',swap,'Allow swaps'),
+  const imports=h('input',{type:'checkbox'})
+  const warning=h('div','notice',h('label','check',imports,'Allow imports and Accept as local'),h('label','check',swap,'Allow swaps'),
     'This lets a script replace installed files. Confirm all clients have unloaded the model first.',
     h('label','check',del,'Allow delete'),
     'This lets a script permanently delete model files and their restore entry. Only enable it for trusted clients that can confirm shutdown.')
   warning.hidden=true
-  scope.onchange=()=>{warning.hidden=scope.value!=='manage';swap.checked=del.checked=false}
+  scope.onchange=()=>{warning.hidden=scope.value!=='manage';swap.checked=del.checked=imports.checked=false}
   const table=h('div','keyList')
   for(const k of d.Keys){
     table.append(h('div','between keyRow',
-      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swap','amber'),k.Deletes&&pill('Delete','amber')),
+      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swap','amber'),k.Imports&&pill('Imports','amber'),k.Deletes&&pill('Delete','amber')),
         h('small',null,k.LastUsed?'Last used '+new Date(k.LastUsed).toLocaleString():'Never used')),
       button('Revoke',async()=>{
         if(!confirm('Revoke the key for '+k.Name+'? Any script using it will lose access.'))return
@@ -104,7 +105,7 @@ function apiKeys(d){
       h('small',null,'Read lists models, jobs, updates and verification results. Manage also allows searches, downloads, checks and staging.'),warning,
       actions(button('Create key',async()=>{
         if(!name.reportValidity())return
-        const {Key}=await api('keys',{Action:'create',Name:name.value,Scope:scope.value,Swaps:swap.checked,Deletes:del.checked})
+        const {Key}=await api('keys',{Action:'create',Name:name.value,Scope:scope.value,Swaps:swap.checked,Deletes:del.checked,Imports:imports.checked})
         const value=h('input',{readonly:true,value:Key,autocomplete:'off'})
         const dialog=h('dialog',null,h('h2',null,'Save your API key now'),
           h('p',null,'This is the only time you can see this key. Store it in a password manager or a secret store.'),
@@ -165,6 +166,10 @@ export async function settings(message=''){
       checks.open=true
       area.append(h('h2',null,'Update checks'),checks)
       if(d.Verify){
+        const cfg=await api('imports')
+        const at=h('input',{type:'time',value:cfg.At})
+        const depth=h('input',{type:'number',min:1,max:200,value:cfg.Depth})
+        area.append(panel(h('h2',null,'Imports'),field('Daily scan time · clear to turn off',at),field('Maximum commits per identification',depth),button('Save imports',async()=>{await api('imports/configure',{At:at.value,Depth:Number(depth.value)});await done()})))
         const verify=timing(d.Verify.Settings,d.Verify.Zone,done)
         verify.open=true
         area.append(h('h2',null,'File verification'),verify)

@@ -174,3 +174,41 @@ func TestReplacementRechecksEmptyMount(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 }
+
+func TestImportRecoveryAndLostLocal(t *testing.T) {
+	root, data := t.TempDir(), t.TempDir()
+	rt := download.FixtureRuntime(t, data, root)
+	b := openUI(t, rt)
+	b.initialize()
+	download.FixtureInterruptedImport(t, rt, root)
+	var list download.ImportList
+	b.call("imports", nil, &list, 200)
+	if len(list.Pending) != 1 {
+		t.Fatal(list)
+	}
+	p := list.Pending[0]
+	reader := b.createKey("import reports", "read", false)
+	var public download.ImportList
+	b.rest(reader, "imports", nil, 200, &public)
+	if len(public.Pending) != 1 || public.Pending[0].Token != "" || p.Token == "" {
+		t.Fatal("recovery token exposure or missing browser approval")
+	}
+	body := map[string]any{"Action": "resume", "Folder": p.Folder, "Token": p.Token, "ClientsClosed": false}
+	b.call("imports/recover", body, nil, 400)
+	body["ClientsClosed"] = true
+	b.call("imports/recover", body, nil, 200)
+	b.call("imports/recover", body, nil, 409)
+	rt.Close()
+	b = openUI(t, download.FixtureRuntime(t, data, t.TempDir()))
+	var s download.Setup
+	b.call("state", nil, &s, 200)
+	b.call("confirm", map[string]string{"Action": "replace", "Confirmation": s.Confirmation}, nil, 200)
+	var health struct {
+		Pending          int
+		UnavailableLocal []string
+	}
+	b.call("recovery", nil, &health, 200)
+	if health.Pending != 0 || len(health.UnavailableLocal) != 1 || health.UnavailableLocal[0] != p.Folder {
+		t.Fatal(health)
+	}
+}

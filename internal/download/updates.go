@@ -12,7 +12,7 @@ import (
 )
 
 func fixed(r hub.Revision) bool {
-	return r.RefKind == "tag" || r.RefKind == "commit" || strings.HasPrefix(r.Ref, "refs/tags/") || isHash(strings.ToLower(r.Ref), 40)
+	return r.RefKind == "local" || r.RefKind == "tag" || r.RefKind == "commit" || strings.HasPrefix(r.Ref, "refs/tags/") || isHash(strings.ToLower(r.Ref), 40)
 }
 
 type Change struct {

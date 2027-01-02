@@ -32,13 +32,20 @@ type CheckStatus struct {
 var exhausted = regexp.MustCompile(`(?:^|;)\s*r=0(?:;|$)`)
 var errExhausted = errors.New("Hub request budget exhausted")
 
-type checkBudget struct{ until time.Time }
+type checkBudget struct {
+	until     time.Time
+	transport http.RoundTripper
+}
 
 func (b *checkBudget) RoundTrip(req *http.Request) (*http.Response, error) {
 	if time.Now().Before(b.until) {
 		return nil, errExhausted
 	}
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	rt := b.transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	resp, err := rt.RoundTrip(req)
 	if err == nil && resp.StatusCode == http.StatusOK {
 		for _, limit := range resp.Header.Values("RateLimit") {
 			if !exhausted.MatchString(limit) {

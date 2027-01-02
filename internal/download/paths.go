@@ -55,7 +55,7 @@ func modelDir(r hub.Revision) string {
 
 func plan(s hub.Selection) ([]Item, error) {
 	r := s.Revision
-	if !safePath(r.Repo) || strings.Count(r.Repo, "/") != 1 || r.Ref == "" || !isHash(r.SHA, 40) || len(s.Files) == 0 {
+	if strings.HasPrefix(folded(r.Repo), "_import/") || !safePath(r.Repo) || strings.Count(r.Repo, "/") != 1 || r.Ref == "" || !isHash(r.SHA, 40) || len(s.Files) == 0 {
 		return nil, errors.New("invalid pinned selection")
 	}
 	var items []Item

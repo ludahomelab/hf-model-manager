@@ -89,7 +89,7 @@ function modelRow(m) {
   const available=c && !c.Problem && !m.State
   const status=trouble?pill(m.State==='cleaning'?'Cleanup required':'Swap interrupted','error'):
     staged?pill('Ready to swap','green'):m.State?pill('See Downloads','blue'):
-    m.Fixed?pill('Fixed revision'):m.Pinned?pill('Pinned'):c?.Problem?pill('Needs review','amber'):
+    r.RefKind==='local'?pill('Local'):m.Fixed?pill('Fixed revision'):m.Pinned?pill('Pinned'):c?.Problem?pill('Needs review','amber'):
     available?pill('Update available','blue'):m.Ignored?pill('Ignoring '+m.Ignored.slice(0,10)):pill('Tracking '+r.Ref)
   const controls=h('div','controls')
   function action(label,verb,style='') {

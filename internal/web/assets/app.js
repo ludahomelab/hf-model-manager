@@ -1,3 +1,4 @@
+import {imports} from './imports.js'
 import {deleteButton} from './delete.js'
 import {h,icon,main,api,button,row,muted,pill,line,link,title,heading,size,compact,count,badge,url,empty,errorBox,fileRow,setMount,technical} from './ui.js'
 import {updates,showStorage} from './updates.js'
@@ -114,7 +115,7 @@ function library(data,attention) {
   const total=files=>files.reduce((s,f)=>s+f.Size,0)
   const bytes=models.reduce((s,v)=>s+total(v.Files),0)
   main.replaceChildren(h('div','between pagehead',heading('Library','Models installed on your local storage.'),
-    row(link([icon('recovery'),'Verify or restore'],'/recovery'),link([icon('plus'),'Find models'],'/search','button primary'))),
+    row(link('Scan imports','/imports?scan=1','button'),link([icon('recovery'),'Verify or restore'],'/recovery'),link([icon('plus'),'Find models'],'/search','button primary'))),
     h('div','panel stats',
       h('div',null,muted('Installed models'),h('strong',null,models.length)),
       h('div',null,muted('Library size'),h('strong',null,size(bytes))),
@@ -126,17 +127,17 @@ function library(data,attention) {
   for (const v of models) {
     const r=v.Revision
     const files=h('details','files',h('summary',null,icon('right'),'View '+count(v.Files.length,'file')))
-    files.ontoggle=()=>{if(files.open && files.childElementCount===1) files.append(h('div','sub commit','Commit',h('code',null,r.SHA)),...v.Files.map(fileRow))}
+    files.ontoggle=()=>{if(files.open && files.childElementCount===1) files.append(r.RefKind==='local'?muted('Local verification baseline'):h('div','sub commit','Commit',h('code',null,r.SHA)),...v.Files.map(fileRow))}
     const deleting=data.Deleting?.includes(v.Folder)
     const blocked=attention?.includes(v.Folder)
     main.append(h('article','panel libraryItem'+(blocked||deleting?' inconsistent':''),
       h('div','between',row(badge(r.Repo.split('/')[0]),h('div','break',
-        h('h3',null,r.Repo),h('div','sub',icon('branch'),r.Ref,h('code',{title:r.SHA},r.SHA.slice(0,12))))),
+        h('h3',null,r.Repo),r.RefKind==='local'?pill('Local'):h('div','sub',icon('branch'),r.Ref,h('code',{title:r.SHA},r.SHA.slice(0,12))))),
         h('strong','amount',size(total(v.Files)))),
       h('div','sub path',icon('folder'),m.Path+'/'+v.Folder),
       deleting && h('div','message error','Deletion incomplete. Keep all clients closed until deletion finishes.'),
       blocked?link('Maintenance required · Keep this model closed','/updates','message error'):h('div','libraryActions',files,
-        h('div','row',deleteButton(v.Folder,deleting),!deleting&&link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small')))))
+        h('div','row',deleteButton(v.Folder,deleting),!deleting&&r.RefKind!=='local'&&link([icon('plus'),'Add files'],url('/model',{folder:v.Folder}),'button small')))))
   }
 }
 
@@ -304,6 +305,7 @@ async function start() {
   setMount(info.Mount.Path)
   if(info.Action) { setup(info);return }
   showStorage(info)
+  if(info.Dashboard?.InterruptedImports?.length && page!=='imports')main.before(link('Interrupted import · Review reserved files','/imports','message error'))
   try {
     if (page==='recovery') await recovery()
     if (page==='restore') await restore()
@@ -312,6 +314,7 @@ async function start() {
       main.replaceChildren(h('p',{role:'status'},'Analyzing model files…'))
       await model(params)
     }
+    if (page==='imports') await imports(params.get('scan')==='1')
     if (page==='library') library(await api('library'),info.Dashboard.Attention)
     if (page==='updates') await updates()
     if (page==='downloads') await downloads()

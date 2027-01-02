@@ -8,6 +8,7 @@ import (
 )
 
 type Dashboard struct {
+	InterruptedImports     []string
 	StagedCount, Available int
 	StagedBytes            int64
 	Attention, Deleting    []string
@@ -17,6 +18,11 @@ type Dashboard struct {
 func (q *Queue) Dashboard(days int) (Dashboard, error) {
 	var d Dashboard
 	d.Deleting = q.Deleting()
+	q.inbox.Lock()
+	for folder := range q.inbox.pending {
+		d.InterruptedImports = append(d.InterruptedImports, folder)
+	}
+	q.inbox.Unlock()
 	// Avoid parsing a potentially large tree diff for every page load.
 	rows, err := q.catalog.db.Query("SELECT folder_key FROM candidates WHERE ready=1")
 	if err != nil {

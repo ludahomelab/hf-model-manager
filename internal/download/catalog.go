@@ -300,6 +300,11 @@ func install(tx *sql.Tx, m Manifest) error {
 	if err != nil {
 		return err
 	}
+	if r.RefKind == "local" {
+		if _, err = tx.Exec("UPDATE models SET tracked_ref='',pinned=1,ignored_sha=NULL WHERE folder_key=?", key); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec("DELETE FROM files WHERE folder_key=?", key); err != nil {
 		return err
 	}
@@ -338,6 +343,9 @@ func (c *Catalog) RestorePlan() ([]hub.Selection, error) {
 	}
 	var plans []hub.Selection
 	for _, m := range models {
+		if m.Revision.RefKind == "local" {
+			continue
+		}
 		plans = append(plans, m.selection())
 	}
 	return plans, nil

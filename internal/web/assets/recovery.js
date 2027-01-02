@@ -85,6 +85,7 @@ export async function recovery(message=''){
     timing(s.Settings,s.Zone))
   if(message)main.append(notice(message))
   if(s.Problem)main.append(h('div','notice',s.Problem))
+  for(const folder of data.UnavailableLocal||[])main.append(h("section","panel recoveryCard",h("h3",null,"Local model unavailable · "+folder),muted("The previous storage is missing. Local models cannot be restored from the Hub. Recover your backup and import under a new name.")))
   if(data.Pending)main.append(h('section','panel recoveryCard between',h('div',null,h('h2',null,'Restore library'),
     h('p',null,count(data.Pending,'model')+' remaining from the previous pool. Review saved commits and picks.')),
     link('Preview restore','/restore','button primary')))
@@ -110,13 +111,17 @@ export async function recovery(message=''){
     if(bad.length)card.append(h('div','faults',bad.map(d=>h('div','between',h('span','break',d.Path),pill(d.Kind,'error')))))
     if(pending)card.append(link('Review repair in Updates','/updates','textlink'))
     else if(!r?.Problem&&bad.length)card.append(h('div','between repairActions',muted('Keep the model closed. Swapping requires your confirmation.'),
-      button('Stage repair',async()=>{
+      !bad.some(d=>d.Kind==='Missing')&&button('Accept as local',async()=>{
+        if(!confirm('Close all clients before continuing. Accept current files as the new baseline and stop updates for '+folder+'?'))return
+        await api('models/local',{Folder:folder,ID:r.ID,Confirm:true,ClientsClosed:true})
+        location.assign('/library')
+      }),!data.Local?.includes(folder)&&button('Restore original',async()=>{
         await api('repair',{Folder:folder,ID:r.ID})
         location.assign('/downloads')
       },'button small primary')))
     main.append(card)
   }
-  if(!folders.length&&!data.Pending&&!data.Skipped?.length)main.append(empty('recovery','Nothing to verify','Install a model from Search first.'))
+  if(!folders.length&&!data.Pending&&!data.UnavailableLocal?.length&&!data.Skipped?.length)main.append(empty('recovery','Nothing to verify','Install a model from Search first.'))
   watch(s,status)
 }
 
