@@ -310,11 +310,14 @@ func TestImportPermissions(t *testing.T) {
 	b.rest(manager, "imports/identify", map[string]any{"Name": "fixture.gguf", "Repo": "org/model", "Local": true}, 200, &result)
 	var list download.ImportList
 	b.rest(reader, "imports", nil, 200, &list)
-	if list.Results[result.Name].Token != result.Token || result.Token == "" {
+	if list.Results[result.Name].Name != result.Name || list.Results[result.Name].Token != "" || result.Token == "" {
 		t.Fatal(list)
 	}
 	body := map[string]any{"Token": result.Token, "Name": result.Name, "Local": true, "ClientsClosed": true}
 	b.rest(manager, "imports/adopt", body, 403, nil)
+	body["ClientsClosed"] = false
+	b.rest(key.Key, "imports/adopt", body, 400, nil)
+	body["ClientsClosed"] = true
 	b.rest(manager, "models/local", struct{}{}, 403, nil)
 	b.rest(key.Key, "imports/adopt", body, 200, nil)
 	b.rest(key.Key, "imports/adopt", body, 409, nil)

@@ -1,13 +1,33 @@
 package web
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+
+	"github.com/ludahomelab/hf-model-manager/internal/download"
+)
+
+// REST listings are informational. Only identification issues a REST
+// approval, and interrupted recovery is confined to the browser.
+func importListing(r *http.Request, list download.ImportList) download.ImportList {
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		for k, v := range list.Results {
+			v.Token = ""
+			list.Results[k] = v
+		}
+		for i := range list.Pending {
+			list.Pending[i].Token = ""
+		}
+	}
+	return list
+}
 
 func (s *server) imports(r *http.Request) (any, error) {
 	q, _, e := s.active()
 	if e != nil {
 		return nil, e
 	}
-	return q.Imports(false), nil
+	return importListing(r, q.Imports(false)), nil
 }
 func (s *server) scanImports(r *http.Request) (any, error) {
 	var in struct{}
@@ -18,7 +38,7 @@ func (s *server) scanImports(r *http.Request) (any, error) {
 	if e != nil {
 		return nil, e
 	}
-	return q.Imports(true), nil
+	return importListing(r, q.Imports(true)), nil
 }
 func (s *server) configureImports(r *http.Request) (any, error) {
 	var in struct {

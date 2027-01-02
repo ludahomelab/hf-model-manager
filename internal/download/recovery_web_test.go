@@ -187,6 +187,12 @@ func TestImportRecoveryAndLostLocal(t *testing.T) {
 		t.Fatal(list)
 	}
 	p := list.Pending[0]
+	reader := b.createKey("import reports", "read", false)
+	var public download.ImportList
+	b.rest(reader, "imports", nil, 200, &public)
+	if len(public.Pending) != 1 || public.Pending[0].Token != "" || p.Token == "" {
+		t.Fatal("recovery token exposure or missing browser approval")
+	}
 	body := map[string]any{"Action": "resume", "Folder": p.Folder, "Token": p.Token, "ClientsClosed": false}
 	b.call("imports/recover", body, nil, 400)
 	body["ClientsClosed"] = true

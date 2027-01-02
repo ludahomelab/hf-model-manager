@@ -23,15 +23,17 @@ type ImportItem struct {
 	Snapshots  []string
 }
 type ImportResult struct {
-	cleanup                                  *cacheReview
-	Token, Name, Repo, Ref, Snapshot, Commit string
-	Matched, Unmatched, Extra                []string
-	Files                                    []hub.File
-	sources                                  []sourceFile
-	tree                                     map[string]hub.File
+	cleanup                           *cacheReview
+	Token                             string `json:",omitempty"`
+	Name, Repo, Ref, Snapshot, Commit string
+	Matched, Unmatched, Extra         []string
+	Files                             []hub.File
+	sources                           []sourceFile
+	tree                              map[string]hub.File
 }
 type sourceFile struct {
 	Source, Git, Link string
+	Parent            Identity
 	ID                Identity
 	Stamp             fileStamp
 }
@@ -207,6 +209,11 @@ func (q *Queue) fingerprint(src string) (sourceFile, hub.File, error) {
 		return s, file, e
 	}
 	defer f.Close()
+	parent, e := reviewedEntry(d)
+	if e != nil {
+		return s, file, e
+	}
+	s.Parent = parent.ID
 	s.Source = src
 	s.ID, e = identity(f)
 	if e != nil {

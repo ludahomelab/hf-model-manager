@@ -14,14 +14,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var ErrRollbackLocation = errors.New("cannot confirm reviewed upload location")
 var ErrAdoptionPending = errors.New("import needs review")
 var ErrUploadOwner = errors.New("upload must be owned by the service account")
 
 type ImportRecovery struct {
-	intent                [32]byte
-	Folder, Source, Token string
-	Moves                 []string
-	RollingBack           bool
+	intent         [32]byte
+	Folder, Source string
+	Token          string `json:",omitempty"`
+	Moves          []string
+	RollingBack    bool
 }
 
 func (q *Queue) sourceBusy(name string) bool {
@@ -165,12 +167,26 @@ func (q *Queue) rollbackAdoption(a *adoption, intent *[]byte) error {
 		*intent = raw
 		*a = next
 	}
+	var returns []string
 	for dest, s := range a.Moves {
-		if !q.atDestination(s, dest) {
-			continue
+		atDest, err := q.locateUpload(dest, s)
+		if err != nil {
+			return errors.Join(ErrRollbackLocation, err)
 		}
-		if e = q.returnUpload(dest, s); e != nil {
-			return e
+		if atDest {
+			returns = append(returns, dest)
+		}
+	}
+	for _, dest := range returns {
+		if e = q.returnUpload(dest, a.Moves[dest]); e != nil {
+			return errors.Join(ErrRollbackLocation, e)
+		}
+	}
+	// A retry may have stopped after any individual rename. Never release
+	// reservations until every original is accounted for under its inbox name.
+	for dest, s := range a.Moves {
+		if atDest, err := q.locateUpload(dest, s); err != nil || atDest {
+			return errors.Join(ErrRollbackLocation, err)
 		}
 	}
 	return q.catalog.write(func(tx *sql.Tx) error {
@@ -181,13 +197,44 @@ func (q *Queue) rollbackAdoption(a *adoption, intent *[]byte) error {
 		return err
 	})
 }
+
+// False with nil error proves the original is still in the inbox. identity
+// requires exactly one link, so a foreign destination can be left untouched.
+// Only ENOENT for the leaf permits checking the destination instead.
+func (q *Queue) locateUpload(dest string, s sourceFile) (bool, error) {
+	src, e := q.uploadParent(s)
+	if e != nil {
+		return false, e
+	}
+	defer src.Close()
+	f, e := owned(src, path.Base(s.Source), s.ID, unix.O_PATH)
+	if e == nil {
+		defer f.Close()
+		return false, uploadOwner(f)
+	}
+	if !errors.Is(e, os.ErrNotExist) {
+		return false, e
+	}
+	dst, e := q.lib.parent(dest, false)
+	if e != nil {
+		return false, e
+	}
+	defer dst.Close()
+	f, e = owned(dst, path.Base(dest), s.ID, unix.O_PATH)
+	if e != nil {
+		return false, e
+	}
+	defer f.Close()
+	return true, uploadOwner(f)
+}
+
 func (q *Queue) returnUpload(dest string, s sourceFile) error {
 	from, e := q.lib.parent(dest, false)
 	if e != nil {
 		return e
 	}
 	defer from.Close()
-	to, e := q.lib.parent(s.Source, false)
+	to, e := q.uploadParent(s)
 	if e != nil {
 		return e
 	}
@@ -198,11 +245,43 @@ func (q *Queue) returnUpload(dest string, s sourceFile) error {
 		return e
 	}
 	defer f.Close()
+	before, e := stamp(f)
+	if e != nil {
+		return e
+	}
+	// Rollback preserves even changed bytes. Compare to the pinned bytes
+	// observed now because rename masks a same-size edit's ctime.
+	content, e := observedContent(from, f, name, s.ID, before)
+	if e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
 	if e = q.lib.check(); e != nil {
 		return e
 	}
-	if e = unix.Renameat2(int(from.Fd()), name, int(to.Fd()), original, unix.RENAME_NOREPLACE); e != nil {
+	if e = checkName(from, name, s.ID, before); e != nil {
 		return e
 	}
-	return errors.Join(to.Sync(), from.Sync())
+	if e = q.rename(int(from.Fd()), name, int(to.Fd()), original, unix.RENAME_NOREPLACE); e != nil {
+		return e
+	}
+	syncErr := errors.Join(to.Sync(), from.Sync())
+	// Never move a suspect entry back from a client-writable name. Keep
+	// both paths reserved until the operator can account for the original.
+	post, e := stamp(f)
+	before.Changed = post.Changed
+	if e != nil || post != before {
+		return errors.Join(ErrConflict, e, syncErr)
+	}
+	if e = content.verifyHidden(to, f, original, s.ID, post); e != nil {
+		return errors.Join(e, syncErr)
+	}
+	current, e := q.uploadParent(s)
+	if e != nil {
+		return errors.Join(e, syncErr)
+	}
+	defer current.Close()
+	return errors.Join(syncErr, checkName(current, original, s.ID, post), absent(from, name))
 }

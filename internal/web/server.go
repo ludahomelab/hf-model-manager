@@ -254,6 +254,8 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, download.ErrStorage):
 		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
+	case errors.Is(err, download.ErrRollbackLocation):
+		problem(w, 409, "Rollback paused. Keep clients closed. Check both listed paths and restore the original upload directory and file inode. Move unrelated files aside without deleting them, then retry rollback.")
 	case errors.Is(err, download.ErrAdoptionPending):
 		problem(w, 409, "Import interrupted. Open Library → Scan imports to review the reserved paths. Keep clients closed.")
 	case errors.Is(err, download.ErrUploadOwner):

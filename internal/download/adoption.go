@@ -67,8 +67,11 @@ func (q *Queue) AdoptImport(name, token string, local bool) error {
 				return ErrImportChanged
 			}
 		}
-		if seen[src.Source] || q.checkSource(src) != nil {
+		if seen[src.Source] {
 			return ErrImportChanged
+		}
+		if e := q.checkSource(src); e != nil {
+			return errors.Join(ErrImportChanged, e)
 		}
 		seen[src.Source] = true
 		sources[f.Path] = src
@@ -102,12 +105,26 @@ func (q *Queue) AdoptImport(name, token string, local bool) error {
 }
 
 func (q *Queue) checkSource(s sourceFile) error {
-	d, e := q.lib.parent(s.Source, false)
+	d, e := q.uploadParent(s)
 	if e != nil {
 		return e
 	}
 	defer d.Close()
-	return checkName(d, path.Base(s.Source), s.ID, s.Stamp)
+	f, e := owned(d, path.Base(s.Source), s.ID, unix.O_PATH)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if strings.HasPrefix(s.Source, "_import/") {
+		if e = uploadOwner(f); e != nil {
+			return e
+		}
+	}
+	now, e := stamp(f)
+	if e != nil || now != s.Stamp {
+		return errors.Join(ErrConflict, e)
+	}
+	return nil
 }
 
 func (q *Queue) AcceptLocal(folder, id string) error {
@@ -219,6 +236,10 @@ func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 	if _, e = decodeManifest(raw, m.Folder); e != nil {
 		return e
 	}
+	already, e := q.preflightUploads(a, replay)
+	if e != nil {
+		return e
+	}
 	for _, it := range a.Job.Items {
 		src, move := a.Moves[it.Destination]
 		if !move {
@@ -229,7 +250,7 @@ func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 			}
 			continue
 		}
-		if replay && q.atDestination(src, it.Destination) {
+		if already[it.Destination] {
 			if e = q.finishMove(src, it); e != nil {
 				return e
 			}
@@ -262,23 +283,48 @@ func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 	}
 	return nil
 }
-func (q *Queue) atDestination(s sourceFile, dest string) bool {
-	d, e := q.lib.parent(dest, false)
+
+// Pin the reviewed directory as well as its file. An inbox client can
+// replace an entire subtree while a review is outstanding.
+func (q *Queue) uploadParent(s sourceFile) (*os.File, error) {
+	d, e := q.lib.parent(s.Source, false)
 	if e != nil {
-		return false
+		return nil, e
 	}
-	defer d.Close()
-	f, e := owned(d, path.Base(dest), s.ID, unix.O_PATH)
-	if e != nil {
-		return false
+	v, e := reviewedEntry(d)
+	if e != nil || v.ID != s.Parent {
+		d.Close()
+		return nil, errors.Join(ErrConflict, e)
 	}
-	f.Close()
-	return true
+	return d, nil
+}
+
+// Validate all remaining uploads before the first move, including on resume.
+// The per-file checks immediately before rename are still mandatory.
+func (q *Queue) preflightUploads(a adoption, replay bool) (map[string]bool, error) {
+	moved := map[string]bool{}
+	for dest, s := range a.Moves {
+		atDest, e := q.locateUpload(dest, s)
+		if e != nil {
+			return nil, errors.Join(ErrImportChanged, e)
+		}
+		if atDest {
+			if !replay {
+				return nil, ErrImportChanged
+			}
+			moved[dest] = true
+			continue
+		}
+		if e = q.checkSource(s); e != nil {
+			return nil, errors.Join(ErrImportChanged, e)
+		}
+	}
+	return moved, nil
 }
 
 func (q *Queue) moveImport(s sourceFile, it Item, moved *bool) error {
 	dest := it.Destination
-	from, e := q.lib.parent(s.Source, false)
+	from, e := q.uploadParent(s)
 	if e != nil {
 		return e
 	}
@@ -380,7 +426,7 @@ func (q *Queue) finishMove(s sourceFile, it Item) error {
 	if e = q.verifyPublished(d, f, name, s, it.File); e != nil {
 		return e
 	}
-	src, e := q.lib.parent(s.Source, false)
+	src, e := q.uploadParent(s)
 	if e != nil {
 		return e
 	}

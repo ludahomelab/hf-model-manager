@@ -412,3 +412,103 @@ func TestInterruptedReviewStorage(t *testing.T) {
 	}
 	content(t, d+"/two", data)
 }
+
+func TestRollbackLocations(t *testing.T) {
+	for _, scenario := range []string{"missing", "foreign destination", "foreign source", "missing parent", "replaced parent", "replace during rename", "replace parent during rename", "occupied never moved", "changed never moved"} {
+		t.Run(scenario, func(t *testing.T) {
+			q, dir := interruptedImport(t)
+			dst := q.lib.dir.Name() + "/org/model"
+			source := dir + "/one.gguf"
+			dest := dst + "/one.gguf"
+			rename := func(a, b string) {
+				t.Helper()
+				if e := os.Rename(a, b); e != nil {
+					t.Fatal(e)
+				}
+			}
+			replaceParent := func() {
+				rename(dir, dir+".saved")
+				if e := os.Mkdir(dir, 0755); e != nil {
+					t.Fatal(e)
+				}
+				rename(dir+".saved/two", dir+"/two")
+			}
+			switch scenario {
+			case "missing", "foreign destination", "foreign source":
+				rename(dest, dest+".saved")
+				if scenario == "foreign destination" {
+					writeFixture(t, dest, []byte("unrelated"))
+				}
+				if scenario == "foreign source" {
+					writeFixture(t, source, []byte("unrelated"))
+				}
+			case "missing parent":
+				rename(dir, dir+".saved")
+			case "replaced parent":
+				replaceParent()
+			case "replace during rename", "replace parent during rename":
+				q.rename = func(fd int, n string, to int, out string, flags uint) error {
+					if scenario == "replace during rename" {
+						rename(dest, dest+".saved")
+						writeFixture(t, dest, []byte("unrelated"))
+					} else {
+						replaceParent()
+					}
+					return unix.Renameat2(fd, n, to, out, flags)
+				}
+			case "occupied never moved":
+				writeFixture(t, dst+"/two", []byte("unrelated"))
+			case "changed never moved":
+				writeFixture(t, dir+"/two", []byte("edited"))
+			}
+			p := q.Imports(false).Pending[0]
+			e := q.RecoverImport(p.Folder, p.Token, true)
+			if scenario == "occupied never moved" || scenario == "changed never moved" {
+				if e != nil {
+					t.Fatal(e)
+				}
+				checkCount(t, q.catalog, "SELECT count(*) FROM adoption", 0)
+				content(t, source, data)
+				if scenario == "occupied never moved" {
+					content(t, dst+"/two", "unrelated")
+					content(t, dir+"/two", data)
+				} else {
+					content(t, dir+"/two", "edited")
+				}
+				return
+			}
+			if !errors.Is(e, ErrRollbackLocation) {
+				t.Fatalf("lost location: %v", e)
+			}
+			checkCount(t, q.catalog, "SELECT count(*) FROM adoption", 1)
+			q.Close()
+			q = queue(t, q.lib, q.catalog, full)
+			pending := q.Imports(false).Pending
+			if len(pending) != 1 || !pending[0].RollingBack {
+				t.Fatal(pending)
+			}
+			switch scenario {
+			case "foreign destination":
+				content(t, dest, "unrelated")
+				rename(dest, dest+".other")
+			case "foreign source", "replace during rename":
+				content(t, source, "unrelated")
+				rename(source, source+".other")
+			case "replaced parent", "replace parent during rename":
+				rename(dir+"/two", dir+".saved/two")
+				rename(dir, dir+".other")
+				rename(dir+".saved", dir)
+			case "missing parent":
+				rename(dir+".saved", dir)
+			}
+			if _, err := os.Stat(dest + ".saved"); err == nil {
+				rename(dest+".saved", dest)
+			}
+			if e = q.RecoverImport(p.Folder, pending[0].Token, true); e != nil {
+				t.Fatal(e)
+			}
+			content(t, source, data)
+			checkCount(t, q.catalog, "SELECT count(*) FROM adoption", 0)
+		})
+	}
+}

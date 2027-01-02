@@ -2,6 +2,12 @@
 
 **Milestone 11 · Bring your own models.** Based on merged PR #11 at 2f5cff6. Ready for independent review. See the [roadmap](#roadmap-after-101), [import guide](README.md#bring-your-own-models), [Light and Dark walkthrough](docs/review/milestone-11) and [REST permissions](API.md#imports-and-local-models).
 
+### PR #12 second review · rollback location checks
+
+- Require positive evidence of each reviewed single-link inode at its original inbox path or at its managed destination. Check the reviewed parent directory, preflight ownership across the selection, verify current bytes and stamps around no-replace returns, sync both directories and recheck all source identities before clearing the journal. Missing or foreign entries and path races retain the reservation. A legitimate edited original or unrelated occupied destination is preserved.
+- REST import listings and scans exclude adoption and recovery tokens. Import permission and closed-client confirmation remain mandatory. README explains restoring a Local backup under a new ID without losing the unavailable catalog record. Finish pending work on the earlier PR build before switching builds because earlier journals lack reviewed parent identities.
+- Go 1.26.12 regular and race suites, vet, build, module verification, JavaScript syntax and whitespace passed. Nine rollback cases cover ambiguity, restart, successful retry, changed sources and occupied destinations. Chromium rolled back an interrupted import and confirmed tracked adoption. Disposable go run returned 503 on ordinary directories. Docker built with build-ca, initialized successfully and refused single and mixed foreign-owner uploads with 409 before moving any file. Repeated the mixed-owner check with a readable fixture after the host test could not read a service-private file. No unresolved failures or blocked domains. Real SMB mapping still needs hardware validation. Stop for review.
+
 ### PR #12 independent review follow-up
 
 - Added a second digest check during adoption after rename, through the pinned descriptor. Identification remains one pass. Tested equal-size edits with restored mtime, path replacement, blocked no-overwrite restoration and successful publication for tracked and Local files. Foreign owners are refused. Service-owned uploads receive normal publish permissions.
