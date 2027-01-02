@@ -71,7 +71,7 @@ func (s *server) token(r *http.Request) (any, error) {
 func (s *server) keys(r *http.Request) (any, error) {
 	var in struct {
 		Action, ID, Name, Scope string
-		Swaps, Deletes          bool
+		Swaps, Deletes, Imports bool
 	}
 	if read(r, &in) != nil {
 		return nil, errSettings
@@ -79,7 +79,7 @@ func (s *server) keys(r *http.Request) (any, error) {
 	a := s.runtime.Access()
 	switch in.Action {
 	case "create":
-		value, err := a.CreateKey(in.Name, in.Scope, in.Swaps, in.Deletes)
+		value, err := a.CreateKey(in.Name, in.Scope, in.Swaps, in.Deletes, in.Imports)
 		if err == download.ErrState {
 			return nil, errSettings
 		}

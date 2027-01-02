@@ -1,5 +1,15 @@
 # HF Model Manager • handoff
 
+**Milestone 11 · Bring your own models.** Based on merged PR #11 at 2f5cff6. Ready for independent review. See the [roadmap](#roadmap-after-101), [import guide](README.md#bring-your-own-models), [Light and Dark walkthrough](docs/review/milestone-11) and [REST permissions](API.md#imports-and-local-models).
+
+- Schema v8 keeps existing API permissions and defaults import approval off. Initialize or scan creates _import. Manual discovery and optional daily scans are separate from identification. Only confirmation moves files. Cache snapshots require unique blobs, because shared content cannot become separate plain files without duplication. Local cannot be restored from the Hub. Keep independent backups.
+- Added catalog intent replay, source stamps, exact tracked selections, merge checks, Local verification and detachment with stale report rejection. On restart keep the source and destination unchanged. Recovery stops on a changed or inaccessible pending path. Cleanup of recognized cache remnants is best effort after the durable commit. An interrupted cleanup can leave empty directories or references for inspection.
+- Checked ~/.local/bin/go 1.26.12. Passed go test -count=1 ./..., go test -race -count=1 ./..., vet, build, module verification, JavaScript syntax and whitespace. Covered exact older commit, single quant, history cap, rate budget and 429, mismatch, no match, changed stamps, symlinks, EXDEV, cache inode reuse, API scope, merge, restart after a partial move, Accept as local and stale confirmation. Fixed old migration and initialization fixture assumptions and a metadata regex that dropped a leading t. Chromium exercised scan through adoption with a mock Hub. Live public commit metadata responded, no model payload required.
+- Disposable go run rejected ordinary directories as expected. Docker build needed the existing build-ca secret for the proxy certificate. A disposable models bind and separate tmpfs appdata initialized with HTTP 200 and created _import. Rootless Docker lacked per-container cgroups. Direct process samples five seconds apart showed 17,488 KiB RSS and zero whole seconds of CPU at both samples. No unresolved test failures or blocked domains.
+- The environment reset global Git settings during work. Set the identity in scripts/codex-install.sh and the checkout, and verify before committing. Sync the environment Install setting. Stop for review. Next is milestone 12. Real client closure, SMB permissions and hardware timing remain unverified. No release or image published.
+
+## Historical milestone 10.1
+
 **Milestone 10.1 · Deletion hardening.** Based on merged PR #10 at ef66ef8. Stop for review before merging.
 
 **Upgrade note.** Schema v7 retains existing key scopes and swap permissions. Every existing key has deletion disabled. New Manage keys have separate, unchecked **Allow swaps** and **Allow delete** options. Replace a key only if the client needs a different permission set. Both delete endpoints require the new opt-in.
@@ -346,6 +356,14 @@ Limits for later work: estimates exclude KV cache and runtime costs. Unknown par
 
 Milestone 1 checked 28 research links successfully (GitHub source files via raw URLs). Live public filtered search, tree and HEAD redirect passed. No model payload downloaded. No required domain blocked. There was no test suite in milestone 1. Documentation whitespace checked with git diff --cached --check. Docker build/run capability untested, check before Docker-dependent work. Verify real SMB ownership, nested GGUF discovery, client shutdown procedure, storage margin, crash recovery and idle/active measurements on target hardware. No access to a personal LAN here.
 
-## Next work and open checks
+## Historical milestone 10 open checks
 
 Stop for milestone 10 review. No blocking questions for this PR. Before release review existing swap-enabled API keys, follow [the hardware checklist](TEST-CHECKLIST.md) on disposable pools and record the real host results. Review partial and unmet items in the audit separately. Keep parallel ranges off and unimplemented until after the target single-stream measurement. No image or tag was published during this task.
+
+## Roadmap after 10.1
+
+11. Bring your own models. Initialize _import, manual and optional scheduled scans, bounded Hub identification and preview, rename-only adoption including cache snapshots, Local verification and detachment, independent API permission. Exercise older and subset matches, conflicts, Local, cache inode reuse, EXDEV, changes after review, crash recovery and throttling. Capture both themes.
+12. Native mount policy, persistent network warnings, checksummed release binary, scheduled and manual updates, stamp migration and fast deletion. Instrument zero reads for matching stamps including post-swap, one hash for unknown, changed or network files, refusal after mutation and retain all 10.1 safety tests.
+13. Unprivileged Debian 13 Proxmox installer with local or NFS binds and optional Samba, plus native systemd installer. Validate restore, permissions, tags and startup on hardware. Time-box CIFS evaluation.
+14. Document host-mounted NFS passed through as /models on other Docker hosts. Exercise detection and warnings as far as cloud permits. Unraid 7 local exclusive storage remains primary.
+15. Extend TEST-CHECKLIST.md with import/adopt, local and NFS LXC, PBS exclusion and CT restore with intact library and no reinitialization, noon update idle and downloading, busy /usr/bin/update, Samba client permissions, native, Docker NFS and large-file deletion timing versus one-hash refusal after modification.

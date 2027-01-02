@@ -110,6 +110,14 @@ func (c *Catalog) migrate(legacy []string) error {
 			}
 			fallthrough
 		case 7:
+			_, err := tx.Exec(`
+ALTER TABLE api_keys ADD COLUMN imports INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE adoption(folder TEXT PRIMARY KEY, intent BLOB NOT NULL);
+CREATE TABLE import_config(id INTEGER PRIMARY KEY CHECK(id=1), at_time TEXT NOT NULL, depth INTEGER NOT NULL CHECK(depth BETWEEN 1 AND 200));
+INSERT INTO import_config VALUES(1,'',20);
+PRAGMA user_version=8;`)
+			return err
+		case 8:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)

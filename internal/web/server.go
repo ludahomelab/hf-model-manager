@@ -101,10 +101,10 @@ func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(assets, "assets")
 	files := http.FileServerFS(static)
-	for _, name := range []string{"app.js", "delete.js", "settings.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
+	for _, name := range []string{"imports.js", "app.js", "delete.js", "settings.js", "recovery.js", "theme.js", "updates.js", "model.js", "ui.js", "style.css", "logo.svg"} {
 		mux.Handle("GET /"+name, files)
 	}
-	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/library", "/updates", "/recovery", "/restore", "/notifications", "/settings"} {
+	for _, path := range []string{"/{$}", "/search", "/model", "/downloads", "/imports", "/library", "/updates", "/recovery", "/restore", "/notifications", "/settings"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			a := s.runtime.Access()
@@ -150,6 +150,12 @@ func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (
 	mux.HandleFunc("POST /ui/plan", respond(s.plan))
 	mux.HandleFunc("POST /ui/download", respond(s.enqueue))
 	mux.HandleFunc("GET /ui/library", respond(s.library))
+	mux.HandleFunc("GET /ui/imports", respond(s.imports))
+	mux.HandleFunc("POST /ui/imports/scan", respond(s.scanImports))
+	mux.HandleFunc("POST /ui/imports/identify", respond(s.identify))
+	mux.HandleFunc("POST /ui/imports/adopt", respond(s.adoptImport))
+	mux.HandleFunc("POST /ui/imports/configure", respond(s.configureImports))
+	mux.HandleFunc("POST /ui/models/local", respond(s.acceptLocal))
 	mux.HandleFunc("GET /ui/jobs", respond(s.jobs))
 	mux.HandleFunc("POST /ui/control", respond(s.control))
 	mux.HandleFunc("GET /ui/events", s.events)
@@ -273,6 +279,10 @@ func failure(w http.ResponseWriter, err error) {
 		problem(w, 400, "Check the server, topic and webhook URL. Use HTTPS for public destinations. HTTP requires a private or link-local IP address or a name ending in .local, .lan or .home.arpa.")
 	case errors.Is(err, download.ErrDelivery):
 		problem(w, 502, "Delivery failed. Check the address and permissions. For HTTP, make sure the name resolves to a LAN address. For HTTPS, check the certificate. Then try again.")
+	case errors.Is(err, unix.EXDEV):
+		problem(w, 409, "Imports must be on the models filesystem. Cross-device moves are disabled.")
+	case errors.Is(err, download.ErrImportChanged):
+		problem(w, 409, "The import changed. Close all writers and identify the files again.")
 	case errors.Is(err, download.ErrConflict):
 		problem(w, 409, "This plan conflicts with existing files or a download. To extend an installed model, open Library and choose Add files. Otherwise check Downloads and review again.")
 	case errors.Is(err, download.ErrPublishing):

@@ -224,7 +224,7 @@ func TestWebSearchThroughDownload(t *testing.T) {
 		t.Fatal(plan)
 	}
 	names, err := os.ReadDir(models)
-	if err != nil || len(names) != 1 || names[0].Name() != ".hfmm-root" || f.transfers.Load() != 0 {
+	if err != nil || len(names) != 2 || names[1].Name() != "_import" || names[0].Name() != ".hfmm-root" || f.transfers.Load() != 0 {
 		t.Fatal("dry run wrote files or used payloads", names, err)
 	}
 	var job struct{ ID string }

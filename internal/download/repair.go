@@ -64,6 +64,9 @@ func (q *Queue) Repair(folder, id string) (string, error) {
 }
 
 func (q *Queue) stageRepair(m Manifest, r Report, adopt bool) (string, error) {
+	if m.Revision.RefKind == "local" {
+		return "", ErrState
+	}
 	items, err := plan(m.selection())
 	if err != nil {
 		return "", err

@@ -270,7 +270,9 @@ func (q *Queue) claim(m Manifest) bool {
 
 func (q *Queue) releaseClaim(folder string) {
 	q.mu.Lock()
-	delete(q.planning, folded(folder))
+	if !q.interrupted[folded(folder)] {
+		delete(q.planning, folded(folder))
+	}
 	q.mu.Unlock()
 	q.planners.Done()
 }

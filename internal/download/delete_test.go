@@ -310,12 +310,12 @@ func TestDeletePermissionMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, c, "ALTER TABLE api_keys DROP COLUMN deletes; ALTER TABLE deletions DROP COLUMN quarantine; PRAGMA user_version=6")
+	mustExec(t, c, "DROP TABLE adoption; DROP TABLE import_config; ALTER TABLE api_keys DROP COLUMN imports; ALTER TABLE api_keys DROP COLUMN deletes; ALTER TABLE deletions DROP COLUMN quarantine; PRAGMA user_version=6")
 	if err = c.migrate(nil); err != nil {
 		t.Fatal(err)
 	}
 	k, err := a.Authenticate(secret)
-	if err != nil || !k.Swaps || k.Deletes {
+	if err != nil || !k.Swaps || k.Deletes || k.Imports {
 		t.Fatal(k, err)
 	}
 	if _, err = a.CreateKey("bad", "read", false, true); !errors.Is(err, ErrState) {

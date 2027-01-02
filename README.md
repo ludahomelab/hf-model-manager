@@ -69,6 +69,19 @@ Choose **Apply**, then open `http://<unraid-ip>:18473`. Replace `<unraid-ip>` wi
 
 Check **Downloads** for progress, pause, resume or cancellation. A fresh download writes a hidden part on the destination filesystem, verifies it and renames it in place. There is no second full download cache. Leave the default 1 GiB margin or adjust it under **Settings → Storage and theme**. A staged update needs room for its changed and new files while the installed version remains available.
 
+### Bring your own models
+
+**Only `/models/_import` should ever be writable by SMB clients.** Keep the library share read-only. If you allow uploads, expose just that subdirectory through a separate writable share and give the manager read and rename access. Use trusted uploaders. Close writers and unload models before review. An open descriptor can still write after a rename. Initialize creates the folder, and the first scan creates it on older installs.
+
+1. Place one model folder or individual file per item in `_import`. Use `studio--Orchid` or `studio/Orchid` to suggest a Hub ID. The scanner also checks config.json, model_index.json and README hints. Check any suggestion before contacting the Hub. For a Hugging Face cache, preserve the entire `models--studio--Orchid` layout including relative symlinks and select a snapshot.
+2. Open **Library → Scan imports**. Check the repository ID and branch. For a private local project, enter a library name such as `local/Experiment` and select **Local only** to skip Hub requests. Settings → Schedules controls optional daily discovery in the server time zone (off by default) and history depth (20 commits by default, 1–200). Discovery never adopts anything. There is no watcher.
+3. Select **Identify**. Review the newest matching commit, matching files, unmatched files and paths only in the remote tree. A single quant is enough if every supplied file matches. A partial match across the supplied files cannot be tracked. Remove unwanted files yourself and identify again, increase depth or choose Local. Rate limits stop the search. Wait before retrying.
+4. Confirm **Adopt model** or **Adopt as Local** with all clients closed. Files move by rename within the models mount. No extra model space is reserved. Leave room for the manifest and catalog. Changes after hashing require identification again. Identical installed files stay in place and their incoming duplicates stay in the inbox. A conflicting installed file blocks adoption. Restart after an interruption with the original storage attached and the inbox unchanged for journal replay.
+
+Cache blobs become plain files. Shared blobs that would require copies are refused. Recognized snapshot links, matching main ref and empty cache directories are cleaned up when safe. Unrecognized paths are left alone. Keep separate backups of Local models. They support verification and reviewed deletion, with no Hub updates or Hub restore. After verification reports a changed tracked file, **Restore original** stages a repair for a later confirmed swap. **Accept as local** instead confirms the reviewed bytes as the new baseline and detaches the whole model from updates.
+
+[Scan in light](docs/review/milestone-11/scan-light.png) · [Scan in dark](docs/review/milestone-11/scan-dark.png) · [Review in light](docs/review/milestone-11/review-light.png) · [Review in dark](docs/review/milestone-11/review-dark.png)
+
 ## 4. Open the share from clients
 
 **Delete models through HF Model Manager, never in Finder or Explorer. LM Studio cannot download into this read-only share.** Keep client access read-only. See the [hardware checklist](TEST-CHECKLIST.md) for client and recovery tests.
@@ -94,7 +107,7 @@ After a lost models pool, point `/models` at a new, empty exclusive share and ke
 
 ### API and HTTPS
 
-The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. Swap and delete permissions are independent and disabled by default. Existing keys cannot delete after upgrade. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
+The app serves **plain HTTP**. On a trusted LAN, an AI agent using the REST API connects to `http://<unraid-ip>:18473/api/v1`. Give each client a separate key in **Settings → API keys**. Read is sufficient for reports. Manage allows downloads, checks and staging. Swap, delete and import permissions are independent and disabled by default. Existing keys retain earlier permissions and cannot adopt or detach after upgrading to schema v8. [API.md](API.md) includes curl commands and an example that stages one update and reports back.
 
 HTTP exposes passwords, cookies and tokens to anyone observing the connection. Use a trusted reverse proxy such as SWAG or Nginx Proxy Manager for HTTPS.
 

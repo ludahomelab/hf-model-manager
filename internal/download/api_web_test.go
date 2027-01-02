@@ -292,3 +292,32 @@ func TestRESTRecoveryPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestImportPermissions(t *testing.T) {
+	root := t.TempDir()
+	b := openUI(t, download.FixtureRuntime(t, t.TempDir(), root))
+	b.initialize()
+	reader := b.createKey("read", "read", false)
+	manager := b.createKey("manage", "manage", true)
+	var key struct{ Key string }
+	b.call("keys", map[string]any{"Action": "create", "Name": "imports", "Scope": "manage", "Imports": true}, &key, 200)
+	if e := os.WriteFile(filepath.Join(root, "_import", "fixture.gguf"), []byte("fixture"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	b.rest(reader, "imports/scan", struct{}{}, 403, nil)
+	b.rest(manager, "imports/scan", struct{}{}, 200, nil)
+	var result download.ImportResult
+	b.rest(manager, "imports/identify", map[string]any{"Name": "fixture.gguf", "Repo": "org/model", "Local": true}, 200, &result)
+	var list download.ImportList
+	b.rest(reader, "imports", nil, 200, &list)
+	if list.Results[result.Name].Token != result.Token || result.Token == "" {
+		t.Fatal(list)
+	}
+	body := map[string]any{"Token": result.Token, "Name": result.Name, "Local": true, "ClientsClosed": true}
+	b.rest(manager, "imports/adopt", body, 403, nil)
+	b.rest(manager, "models/local", struct{}{}, 403, nil)
+	b.rest(key.Key, "imports/adopt", body, 200, nil)
+	b.rest(key.Key, "imports/adopt", body, 409, nil)
+	b.rest(key.Key, "models/delete/preview", struct{}{}, 403, nil)
+	b.rest(key.Key, "updates/swap", struct{}{}, 403, nil)
+}

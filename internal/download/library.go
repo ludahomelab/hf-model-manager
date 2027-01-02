@@ -139,6 +139,14 @@ func initialize(root string, confirmed Mount, probe inspector) (string, error) {
 	if err != nil || !m.same(confirmed) {
 		return "", ErrStorage
 	}
+	if err = unix.Mkdirat(int(dir.Fd()), "_import", 0775); err != nil && !errors.Is(err, unix.EEXIST) {
+		return "", err
+	}
+	inbox, err := openChild(dir, "_import", unix.O_DIRECTORY|unix.O_RDONLY, 0)
+	if err != nil {
+		return "", err
+	}
+	inbox.Close()
 	id := randomID()
 	f, err := openChild(dir, marker, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL, 0600)
 	if err != nil {

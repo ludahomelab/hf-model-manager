@@ -26,6 +26,7 @@ const (
 	manageAccess
 	swapAccess
 	deleteAccess
+	importAccess
 )
 
 func (p permission) allows(k download.APIKey) bool {
@@ -36,6 +37,8 @@ func (p permission) allows(k download.APIKey) bool {
 		return k.Scope == "manage"
 	case swapAccess:
 		return k.Scope == "manage" && k.Swaps
+	case importAccess:
+		return k.Scope == "manage" && k.Imports
 	case deleteAccess:
 		return k.Scope == "manage" && k.Deletes
 	default:
@@ -79,6 +82,11 @@ func (s *server) rest(out http.ResponseWriter, r *http.Request) {
 	routes := map[string]endpoint{
 		"/api/v1/models/delete/preview": {"POST", deleteAccess, s.previewDelete},
 		"/api/v1/models/delete":         {"POST", deleteAccess, s.deleteModel},
+		"/api/v1/imports":               {"GET", readAccess, s.imports},
+		"/api/v1/imports/scan":          {"POST", manageAccess, s.scanImports},
+		"/api/v1/imports/identify":      {"POST", manageAccess, s.identify},
+		"/api/v1/imports/adopt":         {"POST", importAccess, s.adoptImport},
+		"/api/v1/models/local":          {"POST", importAccess, s.acceptLocal},
 		"/api/v1/models":                {"GET", readAccess, s.library},
 		"/api/v1/jobs":                  {"GET", readAccess, s.jobs},
 		"/api/v1/updates":               {"GET", readAccess, s.updates},

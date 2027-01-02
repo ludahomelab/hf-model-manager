@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+git config --global user.name "ludahomelab"
+git config --global user.email "luda.homelab@gmail.com"
 version=go1.26.12
 sha=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 dest="$HOME/.local/$version"

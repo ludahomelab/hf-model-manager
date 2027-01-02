@@ -347,3 +347,48 @@ func (c *Client) Card(ctx context.Context, r Revision) (string, error) {
 	_, err := c.get(ctx, "/"+r.Repo+"/resolve/"+r.SHA+"/README.md", &card)
 	return card, err
 }
+
+// History visits newest first and never follows an upstream URL directly.
+func (c *Client) History(ctx context.Context, repo, ref string, limit int, visit func(Revision, []File) bool) error {
+	if !ValidRepo(repo) || ref == "" || ref == "." || ref == ".." {
+		return fmt.Errorf("invalid repository or branch")
+	}
+	route := "/api/models/" + repo + "/commits/" + url.PathEscape(ref)
+	page := route
+	for limit > 0 {
+		var commits []struct{ ID string }
+		p, e := c.get(ctx, page, &commits)
+		if e != nil {
+			return e
+		}
+		for _, row := range commits {
+			r := Revision{Repo: repo, Ref: ref, SHA: row.ID, RefKind: "branch"}
+			tree, e := c.Tree(ctx, r)
+			if e != nil {
+				return e
+			}
+			limit--
+			if visit(r, tree) || limit == 0 {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		if p.Next == "" || len(commits) == 0 {
+			return nil
+		}
+		page = route + "?cursor=" + url.QueryEscape(p.Next)
+	}
+	return nil
+}
+
+// Transport allows a request budget to wrap the current metadata transport.
+func (c *Client) Transport() http.RoundTripper {
+	if c.http.Transport == nil {
+		return http.DefaultTransport
+	}
+	return c.http.Transport
+}

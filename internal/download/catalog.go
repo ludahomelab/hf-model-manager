@@ -338,6 +338,9 @@ func (c *Catalog) RestorePlan() ([]hub.Selection, error) {
 	}
 	var plans []hub.Selection
 	for _, m := range models {
+		if m.Revision.RefKind == "local" {
+			continue
+		}
 		plans = append(plans, m.selection())
 	}
 	return plans, nil

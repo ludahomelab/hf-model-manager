@@ -5,18 +5,19 @@ Use `/api/v1` from an AI agent or a server-side script. The browser uses private
 ## Connect safely
 
 1. Restrict network access and set the web password in **Settings → Password and token** before creating keys. Anyone with UI access can create a Manage key. Test and save a Hugging Face read token here if private or gated repositories are needed. The server supplies it to the Hub.
-2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap and delete permissions and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
+2. In **Settings → API keys**, create a named key for each client. Copy it immediately into a secret store. Settings shows its scope, swap, delete and import permissions and last use. Revoke a lost key there. Password changes and password recovery leave API keys in place.
 3. On a trusted LAN, an AI agent uses `http://<unraid-ip>:18473/api/v1`. The app serves plain HTTP, which exposes keys and data to anyone able to observe the connection. Keep authorization headers and request bodies out of logs.
 4. For HTTPS, use a reverse proxy such as SWAG or Nginx Proxy Manager. Forward to the HTTP listener, preserve the public Host and Origin, and put the proxy hostname in `ALLOWED_HOSTS` without a scheme or port. All browser clients behind that proxy share one login lockout. Use the HTTPS base URL when connecting through it.
 
 | Key | Allowed operations |
 | --- | --- |
-| Read | List installed models, jobs, updates and verification results |
-| Manage | Read access plus search, analysis, plans, download queue and controls, update checks, verification and staging |
+| Read | List installed models, jobs, updates, imports and verification results |
+| Manage | Read access plus search, analysis, plans, download queue and controls, update checks, verification, staging, scanning and identification |
 | Manage with **Allow swaps** | Also confirm one staged update swap. |
 | Manage with **Allow delete** | Also review and permanently delete one model. |
+| Manage with **Allow imports and Accept as local** | Also adopt reviewed files and detach models from Hub updates. |
 
-**All existing keys lose delete access on upgrade.** Both opt-ins are independent and off by default. Create a new Manage key with Allow delete if needed. A Manage key can use the saved account's Hub access. Protect it accordingly. Discard, bulk swaps, repair swaps, rollback, restores, library initialization or replacement, configuration and key administration stay in the UI.
+**Schema v8 preserves earlier permissions and gives existing keys no import approval rights.** All three opt-ins are independent and off by default. Create a new Manage key with Allow delete if needed. A Manage key can use the saved account's Hub access. Protect it accordingly. Discard, bulk swaps, repair swaps, rollback, restores, library initialization or replacement, configuration and key administration stay in the UI.
 
 ### curl setup
 
@@ -242,3 +243,17 @@ jq . <<<"$report"
 ```
 
 Report `staged` as ready for human review. For `waiting_retry` give the retry time. For any other waiting, paused or failed state, report the reason and job ID. Leave work in progress alone if the time limit is reached. Clear the interactive shell variable with `unset HFMM_KEY` when done.
+
+## Imports and Local models
+
+Use the same Bearer key and JSON rules under `/api/v1`. A scan or identification never moves files.
+
+| Route | Permission | Request and result |
+| --- | --- | --- |
+| `GET /imports` | Read | Latest Items and Results by name, daily At (empty for off), Depth and scan Problem. No filesystem walk. |
+| `POST /imports/scan` | Manage | Send `{}`. Refresh the list. Review Name, Repo suggestions and Snapshots. |
+| `POST /imports/identify` | Manage | Send `{"Name":"studio--Orchid","Repo":"studio/Orchid","Ref":"main"}`. For cache imports supply Snapshot from the list. Local true skips Hub requests. |
+| `POST /imports/adopt` | Manage + Imports | Send `{"Name":"studio--Orchid","Token":"<review token>","Local":false,"ClientsClosed":true}`. Local must be true for an untracked result and false for a tracked match. |
+| `POST /models/local` | Manage + Imports | Send `{"Folder":"studio/Orchid","ID":"<verification result ID>","Confirm":true,"ClientsClosed":true}`. This accepts current reviewed digests for the whole model and stops Hub updates. |
+
+Review Commit, Files, Matched, Unmatched and Extra before approving. A blank Commit means there is no complete match in the search, or the client requested Local. Identification results are in memory, replaced on re-identification, consumed on approval and cleared on restart. Wait after HTTP 429. On a changed source or conflict (409), review storage and identify again. Adoption and detachment return JSON true on success. Only send ClientsClosed after closing all writers and readers. Local models have `Revision.RefKind` equal to `local`. Their SHA field identifies a catalog baseline, not a Hub commit.

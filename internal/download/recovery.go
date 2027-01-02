@@ -190,6 +190,9 @@ func walkModels(root *os.File, visit func(string, *os.File) error) error {
 	}
 	defer dir.Close()
 	return eachDirectory(dir, func(owner string, parent *os.File) error {
+		if folded(owner) == "_import" {
+			return nil
+		}
 		return eachDirectory(parent, func(model string, folder *os.File) error {
 			return visit(owner+"/"+model, folder)
 		})
@@ -242,6 +245,9 @@ func (q *Queue) RestorePreview(ctx context.Context, client *hub.Client) (Restore
 	}
 	limited := false
 	for _, m := range models {
+		if m.Revision.RefKind == "local" {
+			continue
+		}
 		if m.Library == q.lib.id {
 			continue
 		}

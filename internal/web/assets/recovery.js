@@ -110,7 +110,11 @@ export async function recovery(message=''){
     if(bad.length)card.append(h('div','faults',bad.map(d=>h('div','between',h('span','break',d.Path),pill(d.Kind,'error')))))
     if(pending)card.append(link('Review repair in Updates','/updates','textlink'))
     else if(!r?.Problem&&bad.length)card.append(h('div','between repairActions',muted('Keep the model closed. Swapping requires your confirmation.'),
-      button('Stage repair',async()=>{
+      !bad.some(d=>d.Kind==='Missing')&&button('Accept as local',async()=>{
+        if(!confirm('Close all clients before continuing. Accept current files as the new baseline and stop updates for '+folder+'?'))return
+        await api('models/local',{Folder:folder,ID:r.ID,Confirm:true,ClientsClosed:true})
+        location.assign('/library')
+      }),!data.Local?.includes(folder)&&button('Restore original',async()=>{
         await api('repair',{Folder:folder,ID:r.ID})
         location.assign('/downloads')
       },'button small primary')))
