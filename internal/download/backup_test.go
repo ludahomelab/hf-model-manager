@@ -107,7 +107,7 @@ func TestRetentionMigrationFromV1(t *testing.T) {
 	c.Close()
 
 	c = newStore(t, root)
-	checkCount(t, c, "PRAGMA user_version", 6)
+	checkCount(t, c, "PRAGMA user_version", 7)
 	checkCount(t, c, "SELECT count(*) FROM models", 1)
 	if err := c.SetBackupRetention(1); err != nil {
 		t.Fatal(err)

@@ -105,6 +105,11 @@ func (c *Catalog) migrate(legacy []string) error {
 			}
 			fallthrough
 		case 6:
+			if _, err := tx.Exec("ALTER TABLE api_keys ADD COLUMN deletes INTEGER NOT NULL DEFAULT 0; ALTER TABLE deletions ADD COLUMN quarantine BLOB; PRAGMA user_version=7;"); err != nil {
+				return err
+			}
+			fallthrough
+		case 7:
 			return nil
 		default:
 			return fmt.Errorf("unsupported catalog version %d", version)

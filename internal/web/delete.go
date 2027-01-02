@@ -37,6 +37,7 @@ func (s *server) deleteModel(r *http.Request) (any, error) {
 	var in struct {
 		Token         string
 		ClientsClosed bool
+		RestoreOnly   bool
 	}
 	if read(r, &in) != nil || !in.ClientsClosed || in.Token == "" {
 		return nil, errInput
@@ -48,6 +49,15 @@ func (s *server) deleteModel(r *http.Request) (any, error) {
 	ticket, err := s.deletes.get(in.Token, true)
 	if err != nil || ticket.queue != q || ticket.api != strings.HasPrefix(r.URL.Path, "/api/") {
 		return nil, errExpired
+	}
+	if in.RestoreOnly != (ticket.plan.Recovery != nil) {
+		return nil, errInput
+	}
+	if in.RestoreOnly {
+		if err := q.RestoreQuarantine(ticket.plan); err != nil {
+			return nil, err
+		}
+		return struct{ Restored string }{ticket.plan.Recovery.Original}, nil
 	}
 	return q.DeleteModel(ticket.plan)
 }

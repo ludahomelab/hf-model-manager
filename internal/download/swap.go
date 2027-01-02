@@ -111,29 +111,6 @@ func (q *Queue) createDocument(m move, raw []byte) (Identity, error) {
 	return id, err
 }
 
-func (q *Queue) unlinkOwned(folder, name string, owner Identity) error {
-	dir, err := q.lib.parent(folder+"/"+name, false)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	file, err := owned(dir, name, owner, unix.O_PATH)
-	if errors.Is(err, os.ErrNotExist) {
-		return dir.Sync()
-	}
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	if err = q.lib.check(); err != nil {
-		return err
-	}
-	if err = unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
-		return err
-	}
-	return dir.Sync()
-}
-
 func (m move) parentOf(name string) string {
 	if m.partFolder != "" && name == m.from {
 		return m.partFolder
@@ -469,7 +446,7 @@ func (q *Queue) swap(id string, reverse bool) (bool, error) {
 	var released uint64
 	if journal.Reverse {
 		for _, m := range []move{steps[len(steps)-1], steps[0]} {
-			if err = q.unlinkOwned(m.folder, m.from, m.owner); err != nil {
+			if err = q.cleanupOwned(m.folder, m.from, m.owner, &deleteContent{payload: m.file}); err != nil {
 				return false, err
 			}
 		}
@@ -477,7 +454,7 @@ func (q *Queue) swap(id string, reverse bool) (bool, error) {
 	} else {
 		for _, m := range steps {
 			if m.backup {
-				if err = q.unlinkOwned(m.folder, m.to, m.owner); err != nil {
+				if err = q.cleanupOwned(m.folder, m.to, m.owner, &deleteContent{payload: m.file}); err != nil {
 					return false, err
 				}
 				if m.file.Path != "" {
@@ -485,7 +462,7 @@ func (q *Queue) swap(id string, reverse bool) (bool, error) {
 				}
 			}
 		}
-		if err = q.unlinkOwned(steps[0].folder, steps[0].to, steps[0].owner); err != nil {
+		if err = q.cleanupOwned(steps[0].folder, steps[0].to, steps[0].owner, &deleteContent{payload: steps[0].file}); err != nil {
 			return false, err
 		}
 		j.State = Complete

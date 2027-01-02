@@ -19,10 +19,34 @@ func (w apiWriter) problem(status int, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 
+type permission int
+
+const (
+	readAccess permission = iota
+	manageAccess
+	swapAccess
+	deleteAccess
+)
+
+func (p permission) allows(k download.APIKey) bool {
+	switch p {
+	case readAccess:
+		return true
+	case manageAccess:
+		return k.Scope == "manage"
+	case swapAccess:
+		return k.Scope == "manage" && k.Swaps
+	case deleteAccess:
+		return k.Scope == "manage" && k.Deletes
+	default:
+		return false
+	}
+}
+
 type endpoint struct {
-	method        string
-	manage, swaps bool
-	handle        func(*http.Request) (any, error)
+	method   string
+	required permission
+	handle   func(*http.Request) (any, error)
 }
 
 // The allowlist is deliberately independent of the browser mux. No settings,
@@ -53,21 +77,21 @@ func (s *server) rest(out http.ResponseWriter, r *http.Request) {
 		return
 	}
 	routes := map[string]endpoint{
-		"/api/v1/models/delete/preview": {"POST", true, true, s.previewDelete},
-		"/api/v1/models/delete":         {"POST", true, true, s.deleteModel},
-		"/api/v1/models":                {"GET", false, false, s.library},
-		"/api/v1/jobs":                  {"GET", false, false, s.jobs},
-		"/api/v1/updates":               {"GET", false, false, s.updates},
-		"/api/v1/verify":                {"GET", false, false, s.recovery},
-		"/api/v1/search":                {"GET", true, false, s.search},
-		"/api/v1/analyze":               {"GET", true, false, s.model},
-		"/api/v1/plans":                 {"POST", true, false, s.plan},
-		"/api/v1/downloads":             {"POST", true, false, s.enqueue},
-		"/api/v1/jobs/control":          {"POST", true, false, s.control},
-		"/api/v1/updates/check":         {"POST", true, false, s.checkUpdates},
-		"/api/v1/verify/start":          {"POST", true, false, s.startVerify},
-		"/api/v1/updates/stage":         {"POST", true, false, s.stageUpdate},
-		"/api/v1/updates/swap":          {"POST", true, true, s.swapUpdate},
+		"/api/v1/models/delete/preview": {"POST", deleteAccess, s.previewDelete},
+		"/api/v1/models/delete":         {"POST", deleteAccess, s.deleteModel},
+		"/api/v1/models":                {"GET", readAccess, s.library},
+		"/api/v1/jobs":                  {"GET", readAccess, s.jobs},
+		"/api/v1/updates":               {"GET", readAccess, s.updates},
+		"/api/v1/verify":                {"GET", readAccess, s.recovery},
+		"/api/v1/search":                {"GET", manageAccess, s.search},
+		"/api/v1/analyze":               {"GET", manageAccess, s.model},
+		"/api/v1/plans":                 {"POST", manageAccess, s.plan},
+		"/api/v1/downloads":             {"POST", manageAccess, s.enqueue},
+		"/api/v1/jobs/control":          {"POST", manageAccess, s.control},
+		"/api/v1/updates/check":         {"POST", manageAccess, s.checkUpdates},
+		"/api/v1/verify/start":          {"POST", manageAccess, s.startVerify},
+		"/api/v1/updates/stage":         {"POST", manageAccess, s.stageUpdate},
+		"/api/v1/updates/swap":          {"POST", swapAccess, s.swapUpdate},
 	}
 	endpoint, ok := routes[r.URL.Path]
 	if !ok {
@@ -79,7 +103,7 @@ func (s *server) rest(out http.ResponseWriter, r *http.Request) {
 		w.problem(405, "Use "+endpoint.method+" for this endpoint.")
 		return
 	}
-	if endpoint.manage && key.Scope != "manage" || endpoint.swaps && !key.Swaps {
+	if !endpoint.required.allows(key) {
 		w.problem(403, "This key does not allow that action. Check its permissions in Settings.")
 		return
 	}

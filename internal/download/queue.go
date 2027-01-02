@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"sync"
 	"time"
@@ -674,35 +675,15 @@ func (q *Queue) cleanup(e *entry) error {
 		if it.Published || it.Owner.Inode == 0 {
 			continue
 		}
-		if err := q.remove(e.ID, i, it); err != nil {
+		var expected *deleteContent
+		if !e.StagedAt.IsZero() {
+			expected = &deleteContent{payload: it.File}
+		}
+		if err := q.cleanupOwned(path.Dir(it.partPath()), partName(e.ID, i), it.Owner, expected); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (q *Queue) remove(id string, i int, it Item) error {
-	dir, err := q.lib.parent(it.partPath(), false)
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	name := partName(id, i)
-	f, err := owned(dir, name, it.Owner, unix.O_PATH)
-	if errors.Is(err, os.ErrNotExist) {
-		return dir.Sync()
-	}
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	if err = q.lib.check(); err != nil {
-		return err
-	}
-	if err = unix.Unlinkat(int(dir.Fd()), name, 0); err != nil {
-		return err
-	}
-	return dir.Sync()
 }
 
 // Progress contains only display fields. No file lists or ownership data

@@ -192,23 +192,103 @@ func TestAgentWorkflow(t *testing.T) {
 		Token string
 		download.DeletePlan
 	}
-	for _, k := range []string{read, manage} {
+	for _, k := range []string{read, manage, swap} {
 		b.rest(k, "models/delete/preview", folder, 403, nil)
 	}
-	b.rest(swap, "models/delete/preview", folder, 200, &preview)
+	var del struct{ Key string }
+	b.call("keys", map[string]any{"Name": "delete", "Action": "create", "Scope": "manage", "Deletes": true}, &del, 200)
+	b.rest(del.Key, "updates/swap", confirm, 403, nil)
+	b.rest(del.Key, "models/delete/preview", folder, 200, &preview)
 	if preview.Token == "" || preview.Bytes <= 3 || len(preview.Files) != 2 || preview.SHA != updated {
 		t.Fatal("incomplete delete review")
 	}
 	remove := map[string]any{"Token": preview.Token, "ClientsClosed": true}
 	b.rest(read, "models/delete", remove, 403, nil)
 	b.rest(manage, "models/delete", remove, 403, nil)
-	b.rest(swap, "models/delete", map[string]string{"Token": preview.Token}, 400, nil)
+	b.rest(swap, "models/delete", remove, 403, nil)
+	b.rest(del.Key, "models/delete", map[string]string{"Token": preview.Token}, 400, nil)
 	b.call("delete/preview", folder, &preview, 200)
 	b.call("delete", map[string]any{"Token": preview.Token, "ClientsClosed": false}, nil, 400)
-	b.rest(swap, "models/delete", map[string]any{"Token": preview.Token, "ClientsClosed": true}, 409, nil)
-	b.rest(swap, "models/delete", remove, 200, nil)
-	b.rest(swap, "models/delete", remove, 409, nil)
+	b.rest(del.Key, "models/delete", map[string]any{"Token": preview.Token, "ClientsClosed": true}, 409, nil)
+	b.rest(del.Key, "models/delete", remove, 200, nil)
+	b.rest(del.Key, "models/delete", remove, 409, nil)
 	if _, err := os.Stat(filepath.Join(root, fixtureRepo)); !os.IsNotExist(err) {
 		t.Fatal("model folder not removed")
+	}
+}
+
+func TestRESTRecoveryPreview(t *testing.T) {
+	mockHub(t, new(fixture).serve)
+	root := t.TempDir()
+	rt := download.FixtureRuntime(t, t.TempDir(), root)
+	b := openUI(t, rt)
+	b.initialize()
+	var k struct{ Key string }
+	b.call("keys", map[string]any{"Name": "recovery", "Action": "create", "Scope": "manage", "Deletes": true}, &k, 200)
+	var model modelResponse
+	b.call("model?repo="+fixtureRepo, nil, &model, 200)
+	var plan struct{ ID string }
+	b.call("plan", map[string]any{"ID": model.ID, "Choices": []string{weight}}, &plan, 200)
+	b.call("download", map[string]string{"ID": plan.ID}, nil, 200)
+	res := b.request("/ui/events", nil)
+	defer res.Body.Close()
+	if _, err := io.Copy(io.Discard, res.Body); err != nil {
+		t.Fatal(err)
+	}
+	download.FixtureStopQuarantine(t, rt)
+	folder := map[string]string{"Folder": fixtureRepo}
+	var p struct {
+		Token string
+		download.DeletePlan
+	}
+	b.rest(k.Key, "models/delete/preview", folder, 200, &p)
+	b.rest(k.Key, "models/delete", map[string]any{"Token": p.Token, "ClientsClosed": true}, 409, nil)
+	original := filepath.Join(root, p.Files[0].Path)
+	hits, err := filepath.Glob(filepath.Join(filepath.Dir(original), ".hfmm-*.remove"))
+	if err != nil || len(hits) != 1 {
+		t.Fatal(hits, err)
+	}
+	hidden := hits[0]
+	if err = os.WriteFile(hidden, []byte("client edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := download.FixtureDeletionSnapshot(t, rt)
+	check := func() {
+		t.Helper()
+		if before != download.FixtureDeletionSnapshot(t, rt) {
+			t.Fatal("journal changed")
+		}
+		if _, err := os.Stat(original); !os.IsNotExist(err) {
+			t.Fatal("original changed", err)
+		}
+		if raw, err := os.ReadFile(hidden); err != nil || string(raw) != "client edit" {
+			t.Fatal("hidden changed", err)
+		}
+	}
+	for _, mode := range []string{"no shutdown", "wrong action", "confirmed"} {
+		p.DeletePlan = download.DeletePlan{}
+		b.rest(k.Key, "models/delete/preview", folder, 200, &p)
+		check()
+		if p.Recovery == nil || filepath.Join(root, p.Recovery.Hidden) != hidden || filepath.Join(root, p.Recovery.Original) != original || len(p.Files) > 0 {
+			t.Fatal("missing restore-only plan")
+		}
+		request := map[string]any{"Token": p.Token, "ClientsClosed": mode != "no shutdown", "RestoreOnly": mode != "wrong action"}
+		if mode != "confirmed" {
+			b.rest(k.Key, "models/delete", request, 400, nil)
+			check()
+			continue
+		}
+		var result struct{ Restored string }
+		b.rest(k.Key, "models/delete", request, 200, &result)
+		b.rest(k.Key, "models/delete", request, 409, nil)
+		if result.Restored != p.Recovery.Original || before != download.FixtureDeletionSnapshot(t, rt) {
+			t.Fatal("unexpected recovery result")
+		}
+		if raw, err := os.ReadFile(original); err != nil || string(raw) != "client edit" {
+			t.Fatal("restore failed", err)
+		}
+		if _, err := os.Stat(hidden); !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 }

@@ -77,14 +77,17 @@ function apiKeys(d){
   const name=h('input',{placeholder:'For example, Library agent',required:true,maxlength:100,autocomplete:'off'})
   const scope=h('select',null,h('option',{value:'read'},'Read'),h('option',{value:'manage'},'Manage'))
   const swap=h('input',{type:'checkbox'})
-  const warning=h('div','notice',h('label','check',swap,'Allow swaps and permanent deletion with this key'),
-    'This lets a script replace files or delete entire models. Only enable it if the script can confirm every client has unloaded the model.')
+  const del=h('input',{type:'checkbox'})
+  const warning=h('div','notice',h('label','check',swap,'Allow swaps'),
+    'This lets a script replace installed files. Confirm all clients have unloaded the model first.',
+    h('label','check',del,'Allow delete'),
+    'This lets a script permanently delete model files and their restore entry. Only enable it for trusted clients that can confirm shutdown.')
   warning.hidden=true
-  scope.onchange=()=>{warning.hidden=scope.value!=='manage';swap.checked=false}
+  scope.onchange=()=>{warning.hidden=scope.value!=='manage';swap.checked=del.checked=false}
   const table=h('div','keyList')
   for(const k of d.Keys){
     table.append(h('div','between keyRow',
-      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swap and delete','amber')),
+      h('div','break',row(h('strong',null,k.Name),pill(k.Scope==='read'?'Read':'Manage','blue'),k.Swaps&&pill('Swap','amber'),k.Deletes&&pill('Delete','amber')),
         h('small',null,k.LastUsed?'Last used '+new Date(k.LastUsed).toLocaleString():'Never used')),
       button('Revoke',async()=>{
         if(!confirm('Revoke the key for '+k.Name+'? Any script using it will lose access.'))return
@@ -101,7 +104,7 @@ function apiKeys(d){
       h('small',null,'Read lists models, jobs, updates and verification results. Manage also allows searches, downloads, checks and staging.'),warning,
       actions(button('Create key',async()=>{
         if(!name.reportValidity())return
-        const {Key}=await api('keys',{Action:'create',Name:name.value,Scope:scope.value,Swaps:swap.checked})
+        const {Key}=await api('keys',{Action:'create',Name:name.value,Scope:scope.value,Swaps:swap.checked,Deletes:del.checked})
         const value=h('input',{readonly:true,value:Key,autocomplete:'off'})
         const dialog=h('dialog',null,h('h2',null,'Save your API key now'),
           h('p',null,'This is the only time you can see this key. Store it in a password manager or a secret store.'),
