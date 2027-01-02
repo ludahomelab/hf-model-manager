@@ -131,7 +131,7 @@ func newQueue(lib *Library, store *Catalog, options Options, src source) (*Queue
 	if err := q.loadDeletions(); err != nil {
 		return nil, err
 	}
-	if err := q.resumeAdoptions(); err != nil {
+	if err := q.loadAdoptions(); err != nil {
 		return nil, err
 	}
 	jobs, err := store.Load()

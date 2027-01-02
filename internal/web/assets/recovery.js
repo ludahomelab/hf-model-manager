@@ -85,6 +85,7 @@ export async function recovery(message=''){
     timing(s.Settings,s.Zone))
   if(message)main.append(notice(message))
   if(s.Problem)main.append(h('div','notice',s.Problem))
+  for(const folder of data.UnavailableLocal||[])main.append(h("section","panel recoveryCard",h("h3",null,"Local model unavailable · "+folder),muted("The previous storage is missing. Local models cannot be restored from the Hub. Recover your backup and import under a new name.")))
   if(data.Pending)main.append(h('section','panel recoveryCard between',h('div',null,h('h2',null,'Restore library'),
     h('p',null,count(data.Pending,'model')+' remaining from the previous pool. Review saved commits and picks.')),
     link('Preview restore','/restore','button primary')))
@@ -120,7 +121,7 @@ export async function recovery(message=''){
       },'button small primary')))
     main.append(card)
   }
-  if(!folders.length&&!data.Pending&&!data.Skipped?.length)main.append(empty('recovery','Nothing to verify','Install a model from Search first.'))
+  if(!folders.length&&!data.Pending&&!data.UnavailableLocal?.length&&!data.Skipped?.length)main.append(empty('recovery','Nothing to verify','Install a model from Search first.'))
   watch(s,status)
 }
 

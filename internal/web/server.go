@@ -154,6 +154,7 @@ func NewServer(runtime *download.Runtime, allowedHosts, bind string, port int) (
 	mux.HandleFunc("POST /ui/imports/scan", respond(s.scanImports))
 	mux.HandleFunc("POST /ui/imports/identify", respond(s.identify))
 	mux.HandleFunc("POST /ui/imports/adopt", respond(s.adoptImport))
+	mux.HandleFunc("POST /ui/imports/recover", respond(s.recoverImport))
 	mux.HandleFunc("POST /ui/imports/configure", respond(s.configureImports))
 	mux.HandleFunc("POST /ui/models/local", respond(s.acceptLocal))
 	mux.HandleFunc("GET /ui/jobs", respond(s.jobs))
@@ -253,6 +254,10 @@ func failure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, download.ErrStorage):
 		problem(w, 503, "Storage is unavailable. Check that /models and /data are separate mounts on different devices and that the library marker is intact. Then retry storage.")
+	case errors.Is(err, download.ErrAdoptionPending):
+		problem(w, 409, "Import interrupted. Open Library → Scan imports to review the reserved paths. Keep clients closed.")
+	case errors.Is(err, download.ErrUploadOwner):
+		problem(w, 409, "Map SMB uploads to the manager account, then identify again. The manager cannot take ownership of this file.")
 	case errors.Is(err, download.ErrQuarantineConflict):
 		problem(w, 409, "Cleanup stopped. Keep clients closed. Inspect the original path and hidden .hfmm-*.remove file on the server. Back up both before resolving the conflict.")
 	case errors.Is(err, download.ErrQuarantineRestored):

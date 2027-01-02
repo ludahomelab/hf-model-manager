@@ -87,9 +87,13 @@ func (s *server) recovery(*http.Request) (any, error) {
 		return nil, err
 	}
 	var pending int
-	var folders, local []string
+	var folders, local, unavailable []string
 	for _, m := range models {
 		if m.Revision.RefKind == "local" {
+			if m.Library != pairing.Library {
+				unavailable = append(unavailable, m.Folder)
+				continue
+			}
 			local = append(local, m.Folder)
 		}
 		if m.Library != pairing.Library {
@@ -105,12 +109,12 @@ func (s *server) recovery(*http.Request) (any, error) {
 		}
 	}
 	return struct {
-		Status                  download.VerifyStatus
-		Results                 []download.Report
-		Skipped                 []download.SkippedModel
-		Pending                 int
-		Folders, Repairs, Local []string
-	}{status, results, skipped, pending, folders, repairs, local}, nil
+		Status                                    download.VerifyStatus
+		Results                                   []download.Report
+		Skipped                                   []download.SkippedModel
+		Pending                                   int
+		Folders, Repairs, Local, UnavailableLocal []string
+	}{status, results, skipped, pending, folders, repairs, local, unavailable}, nil
 }
 
 func (s *server) verify(r *http.Request) (any, error) {

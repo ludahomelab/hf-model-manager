@@ -143,6 +143,13 @@ func TestImportChangesAndCrossDevice(t *testing.T) {
 			}
 			q.Close()
 			q = queue(t, q.lib, q.catalog, full)
+			pending := q.Imports(false).Pending
+			if len(pending) != 1 {
+				t.Fatal(pending)
+			}
+			if e = q.RecoverImport(pending[0].Folder, pending[0].Token, false); e != nil {
+				t.Fatal(e)
+			}
 			m, e := q.catalog.Installed("org/model")
 			if e != nil || m == nil || len(m.Files) != 2 {
 				t.Fatal(m, e)

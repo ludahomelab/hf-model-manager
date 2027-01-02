@@ -76,3 +76,18 @@ func (s *server) acceptLocal(r *http.Request) (any, error) {
 	}
 	return true, q.AcceptLocal(in.Folder, in.ID)
 }
+
+func (s *server) recoverImport(r *http.Request) (any, error) {
+	var in struct {
+		Folder, Token, Action string
+		ClientsClosed         bool
+	}
+	if read(r, &in) != nil || !in.ClientsClosed || in.Token == "" || in.Action != "resume" && in.Action != "rollback" {
+		return nil, errInput
+	}
+	q, _, e := s.active()
+	if e != nil {
+		return nil, e
+	}
+	return true, q.RecoverImport(in.Folder, in.Token, in.Action == "rollback")
+}

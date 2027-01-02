@@ -305,6 +305,7 @@ async function start() {
   setMount(info.Mount.Path)
   if(info.Action) { setup(info);return }
   showStorage(info)
+  if(info.Dashboard?.InterruptedImports?.length && page!=='imports')main.before(link('Interrupted import · Review reserved files','/imports','message error'))
   try {
     if (page==='recovery') await recovery()
     if (page==='restore') await restore()

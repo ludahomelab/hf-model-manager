@@ -42,7 +42,7 @@ func (c *Catalog) replace(root string, confirmed Mount, previousID string, probe
 		}
 		// The recorded install rows remain the restore source. A candidate
 		// or verification result describes only the lost copy.
-		if _, err = tx.Exec("DELETE FROM verification; DELETE FROM candidates; DELETE FROM deletions WHERE completed IS NULL"); err != nil {
+		if _, err = tx.Exec("DELETE FROM adoption; DELETE FROM verification; DELETE FROM candidates; DELETE FROM deletions WHERE completed IS NULL"); err != nil {
 			return err
 		}
 		return savePairing(tx, id, confirmed)

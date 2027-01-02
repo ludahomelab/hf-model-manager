@@ -23,6 +23,7 @@ type ImportItem struct {
 	Snapshots  []string
 }
 type ImportResult struct {
+	cleanup                                  *cacheReview
 	Token, Name, Repo, Ref, Snapshot, Commit string
 	Matched, Unmatched, Extra                []string
 	Files                                    []hub.File
@@ -35,6 +36,7 @@ type sourceFile struct {
 	Stamp             fileStamp
 }
 type ImportList struct {
+	Pending []ImportRecovery
 	Items   []ImportItem
 	Results map[string]ImportResult
 	At      string
@@ -42,6 +44,8 @@ type ImportList struct {
 	Problem string
 }
 type inbox struct {
+	adopt   sync.Mutex
+	pending map[string]ImportRecovery
 	sync.Mutex
 	list    ImportList
 	timer   *time.Timer
@@ -107,6 +111,9 @@ func (q *Queue) Imports(scan bool) ImportList {
 		q.scanLocked()
 	}
 	l := b.list
+	for _, v := range b.pending {
+		l.Pending = append(l.Pending, v)
+	}
 	l.Results = map[string]ImportResult{}
 	for k, v := range b.list.Results {
 		l.Results[k] = v
@@ -352,6 +359,9 @@ func (q *Queue) Identify(ctx context.Context, c *hub.Client, name, repo, ref, sn
 	if !local && time.Now().Before(b.budget.until) {
 		return r, &hub.HTTPError{Status: 429}
 	}
+	if q.sourceBusy(name) {
+		return r, ErrAdoptionPending
+	}
 	base := "_import/" + name
 	if snapshot != "" {
 		base += "/snapshots/" + snapshot
@@ -364,6 +374,13 @@ func (q *Queue) Identify(ctx context.Context, c *hub.Client, name, repo, ref, sn
 	}
 	if e := q.collect(ctx, &r, base, ""); e != nil {
 		return r, e
+	}
+	if snapshot != "" {
+		var err error
+		r.cleanup, err = q.reviewCache(r)
+		if err != nil {
+			return r, err
+		}
 	}
 	if len(r.Files) == 0 {
 		return r, ErrConflict

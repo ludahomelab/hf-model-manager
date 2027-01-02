@@ -20,10 +20,21 @@ type adoption struct {
 	Job             Job
 	Moves           map[string]sourceFile
 	Cache, Snapshot string
+	Source          string
+	Previous        *Manifest
+	Rollback        bool
+	Cleanup         *cacheReview
 }
 
 func (q *Queue) AdoptImport(name, token string, local bool) error {
 	b := &q.inbox
+	if !b.adopt.TryLock() {
+		return ErrState
+	}
+	defer b.adopt.Unlock()
+	if q.sourceBusy(name) {
+		return ErrAdoptionPending
+	}
 	b.Lock()
 	r, ok := b.list.Results[name]
 	if !ok || r.Token != token || !local && r.Commit == "" {
@@ -67,7 +78,7 @@ func (q *Queue) AdoptImport(name, token string, local bool) error {
 	if e != nil {
 		return e
 	}
-	a := adoption{Job: j, Moves: map[string]sourceFile{}}
+	a := adoption{Source: name, Cleanup: r.cleanup, Job: j, Moves: map[string]sourceFile{}}
 	if r.Snapshot != "" {
 		a.Cache = "_import/" + name
 		a.Snapshot = r.Snapshot
@@ -100,6 +111,10 @@ func (q *Queue) checkSource(s sourceFile) error {
 }
 
 func (q *Queue) AcceptLocal(folder, id string) error {
+	if !q.inbox.adopt.TryLock() {
+		return ErrState
+	}
+	defer q.inbox.adopt.Unlock()
 	m, e := q.catalog.Installed(folder)
 	if e != nil || m == nil || m.Folder != folder || m.Library != q.lib.id || !q.claim(*m) {
 		return ErrState
@@ -165,6 +180,11 @@ func (q *Queue) AcceptLocal(folder, id string) error {
 }
 
 func (q *Queue) commitAdoption(a adoption) error {
+	prev, e := q.catalog.Installed(modelDir(a.Job.Revision))
+	if e != nil {
+		return e
+	}
+	a.Previous = prev
 	raw, e := json.Marshal(a)
 	if e != nil {
 		return e
@@ -180,42 +200,17 @@ func (q *Queue) commitAdoption(a adoption) error {
 			_, drop := q.catalog.db.Exec("DELETE FROM adoption WHERE folder=?", folder)
 			return errors.Join(e, drop)
 		}
-		// Keep incomplete folders unavailable until recovery on reopen.
-		q.mu.Lock()
-		q.planning[folded(folder)] = true
-		q.interrupted[folded(folder)] = true
-		q.mu.Unlock()
+		q.blockAdoption(a, raw)
+		return errors.Join(ErrAdoptionPending, e)
 	}
 	return e
 }
-func (q *Queue) resumeAdoptions() error {
-	rows, e := q.catalog.db.Query("SELECT intent FROM adoption")
-	if e != nil {
-		return e
-	}
-	var pending []adoption
-	for rows.Next() {
-		var raw []byte
-		var a adoption
-		if rows.Scan(&raw) != nil || json.Unmarshal(raw, &a) != nil || a.Job.Library != q.lib.id {
-			rows.Close()
-			return ErrConflict
-		}
-		pending = append(pending, a)
-	}
-	rows.Close()
-	if e = rows.Err(); e != nil {
-		return e
-	}
-	for _, a := range pending {
-		var moved bool
-		if e = q.applyAdoption(a, true, &moved); e != nil {
+func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
+	if a.Cache != "" {
+		if e := q.checkOtherSnapshots(a); e != nil {
 			return e
 		}
 	}
-	return nil
-}
-func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 	m := a.Job.manifest()
 	raw, e := m.encode()
 	if e != nil {
@@ -234,10 +229,18 @@ func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 			}
 			continue
 		}
-		if replay && q.alreadyMoved(src, it) {
+		if replay && q.atDestination(src, it.Destination) {
+			if e = q.finishMove(src, it); e != nil {
+				return e
+			}
 			continue
 		}
-		if e = q.moveImport(src, it.Destination, moved); e != nil {
+		if e = q.moveImport(src, it, moved); e != nil {
+			return e
+		}
+	}
+	if a.Cache != "" {
+		if e = q.checkOtherSnapshots(a); e != nil {
 			return e
 		}
 	}
@@ -259,21 +262,22 @@ func (q *Queue) applyAdoption(a adoption, replay bool, moved *bool) error {
 	}
 	return nil
 }
-func (q *Queue) alreadyMoved(s sourceFile, it Item) bool {
-	d, e := q.lib.parent(it.Destination, false)
+func (q *Queue) atDestination(s sourceFile, dest string) bool {
+	d, e := q.lib.parent(dest, false)
 	if e != nil {
 		return false
 	}
 	defer d.Close()
-	f, e := owned(d, path.Base(it.Destination), s.ID, unix.O_PATH)
+	f, e := owned(d, path.Base(dest), s.ID, unix.O_PATH)
 	if e != nil {
 		return false
 	}
 	f.Close()
-	return q.lib.verifyFile(it, true) == nil
+	return true
 }
 
-func (q *Queue) moveImport(s sourceFile, dest string, moved *bool) error {
+func (q *Queue) moveImport(s sourceFile, it Item, moved *bool) error {
+	dest := it.Destination
 	from, e := q.lib.parent(s.Source, false)
 	if e != nil {
 		return e
@@ -290,6 +294,9 @@ func (q *Queue) moveImport(s sourceFile, dest string, moved *bool) error {
 		return e
 	}
 	defer f.Close()
+	if e = uploadOwner(f); e != nil {
+		return e
+	}
 	if e = f.Sync(); e != nil {
 		return e
 	}
@@ -302,57 +309,88 @@ func (q *Queue) moveImport(s sourceFile, dest string, moved *bool) error {
 	if e = q.rename(int(from.Fd()), old, int(to.Fd()), next, unix.RENAME_NOREPLACE); e != nil {
 		return e
 	}
+	prior := *moved
 	*moved = true
-	post, e := stamp(f)
-	expected := s.Stamp
-	expected.Changed = post.Changed
-	if e != nil || post != expected || checkName(to, next, s.ID, post) != nil {
-		if q.lib.check() == nil {
-			_ = unix.Renameat2(int(to.Fd()), next, int(from.Fd()), old, unix.RENAME_NOREPLACE)
+	if e = q.verifyPublished(to, f, next, s, it.File); e != nil {
+		// Only restore to a vacant source. Keep the journal if either entry
+		// cannot be made durable or another upload occupies the source.
+		if q.lib.check() == nil && unix.Renameat2(int(to.Fd()), next, int(from.Fd()), old, unix.RENAME_NOREPLACE) == nil && from.Sync() == nil && to.Sync() == nil {
+			*moved = prior
 		}
+		return errors.Join(ErrImportChanged, e)
+	}
+	return errors.Join(to.Sync(), from.Sync())
+}
+
+func (q *Queue) verifyPublished(dir, f *os.File, name string, s sourceFile, file hub.File) error {
+	post, e := stamp(f)
+	want := s.Stamp
+	want.Changed = post.Changed
+	if e != nil || post != want || checkName(dir, name, s.ID, post) != nil {
 		return ErrConflict
 	}
-	if e = to.Sync(); e != nil {
+	// A non-root service cannot take ownership of another uploader's inode.
+	// Require SMB to map uploads to the service account.
+	if e = uploadOwner(f); e != nil {
 		return e
 	}
-	return from.Sync()
+	if e = f.Chmod(q.publishMode); e != nil {
+		return e
+	}
+	post, e = stamp(f)
+	want.Changed = post.Changed
+	if e != nil || post != want {
+		return ErrConflict
+	}
+	if e = (deleteContent{payload: file}).verifyHidden(dir, f, name, s.ID, post); e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if e = q.lib.check(); e != nil {
+		return e
+	}
+	return checkName(dir, name, s.ID, post)
+}
+
+func uploadOwner(f *os.File) error {
+	var st unix.Stat_t
+	if e := unix.Fstat(int(f.Fd()), &st); e != nil {
+		return e
+	}
+	if int(st.Uid) != os.Geteuid() {
+		return ErrUploadOwner
+	}
+	return nil
+}
+
+func (q *Queue) finishMove(s sourceFile, it Item) error {
+	d, e := q.lib.parent(it.Destination, false)
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	name := path.Base(it.Destination)
+	f, e := owned(d, name, s.ID, unix.O_RDONLY)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if e = q.verifyPublished(d, f, name, s, it.File); e != nil {
+		return e
+	}
+	src, e := q.lib.parent(s.Source, false)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	return errors.Join(d.Sync(), src.Sync())
 }
 
 // Never recursively remove a client directory. Quarantine individual snapshot
 // links, check the pinned symlink and target again, then prune empty parents.
-func (q *Queue) tidyCache(a adoption) {
-	for _, s := range a.Moves {
-		if s.Link == "" {
-			continue
-		}
-		target, e := q.readLink(s.Link)
-		if e != nil || path.Clean(path.Join(path.Dir(s.Link), target)) != s.Source {
-			continue
-		}
-		if q.removeLink(s.Link, target) {
-			q.pruneImport(path.Dir(s.Link), a.Cache)
-		}
-	}
-	ref := a.Cache + "/refs/main"
-	d, e := q.lib.parent(ref, false)
-	if e == nil {
-		f, e := openRegular(d, "main", unix.O_RDONLY)
-		if e == nil {
-			id, err := identity(f)
-			buf := make([]byte, 43)
-			n, _ := f.Read(buf)
-			f.Close()
-			if err == nil && (string(buf[:n]) == a.Snapshot || string(buf[:n]) == a.Snapshot+"\n") {
-				_ = q.cleanupOwned(path.Dir(ref), "main", id, &deleteContent{manifest: buf[:n]})
-			}
-		}
-		d.Close()
-	}
-	for _, sub := range []string{"refs", "blobs", "snapshots"} {
-		q.pruneImport(a.Cache+"/"+sub, a.Cache)
-	}
-}
-func (q *Queue) removeLink(src, target string) bool {
+func (q *Queue) removeLink(src string, v entryReview) bool {
 	d, e := q.lib.parent(src, false)
 	if e != nil {
 		return false
@@ -365,6 +403,10 @@ func (q *Queue) removeLink(src, target string) bool {
 		return false
 	}
 	defer f.Close()
+	now, e := reviewedEntry(f)
+	if e != nil || now.ID != v.ID || now.Stamp != v.Stamp {
+		return false
+	}
 	before, e := statFD(int(f.Fd()))
 	if e != nil || before.Mode&unix.S_IFMT != unix.S_IFLNK || before.Nlink != 1 {
 		return false
@@ -375,19 +417,21 @@ func (q *Queue) removeLink(src, target string) bool {
 	}
 	var st unix.Stat_t
 	got, err := q.readLink(path.Dir(src) + "/" + temp)
-	if err != nil || got != target || unix.Fstatat(fd, temp, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Ino != before.Ino || q.lib.check() != nil || unix.Unlinkat(fd, temp, 0) != nil {
+	post, e := stamp(f)
+	v.Stamp.Changed = post.Changed
+	if e != nil || post != v.Stamp || absent(d, name) != nil || err != nil || got != v.Target || unix.Fstatat(fd, temp, &st, unix.AT_SYMLINK_NOFOLLOW) != nil || st.Ino != before.Ino || q.lib.check() != nil || unix.Unlinkat(fd, temp, 0) != nil {
 		_ = unix.Renameat2(fd, temp, fd, name, unix.RENAME_NOREPLACE)
 		return false
 	}
 	return d.Sync() == nil
 }
-func (q *Queue) pruneImport(dir, root string) {
+func (q *Queue) pruneImport(dir, root string, c *cacheReview) {
 	for dir == root || strings.HasPrefix(dir, root+"/") {
 		d, e := q.lib.parent(dir, false)
 		if e != nil {
 			return
 		}
-		e = q.removeEmptyDirectory(d, path.Base(dir))
+		e = q.removeEmptyDirectory(d, path.Base(dir), c.Dirs[dir])
 		d.Close()
 		if e != nil {
 			return
@@ -483,7 +527,7 @@ func (q *Queue) checkOtherSnapshots(a adoption) error {
 		blobs[s.Source] = true
 	}
 	for _, n := range names {
-		if n == a.Snapshot || !isHash(n, 40) {
+		if n == a.Snapshot {
 			continue
 		}
 		if e = q.checkSnapshotLinks(base+"/"+n, blobs); e != nil {
@@ -507,7 +551,7 @@ func (q *Queue) checkSnapshotLinks(dir string, blobs map[string]bool) error {
 		p := dir + "/" + n
 		target, err := q.readLink(p)
 		if err == nil {
-			if blobs[path.Join(dir, target)] {
+			if !strings.HasPrefix(target, "../") || blobs[path.Join(dir, target)] {
 				return ErrConflict
 			}
 		} else if errors.Is(err, unix.EINVAL) {
@@ -521,13 +565,17 @@ func (q *Queue) checkSnapshotLinks(dir string, blobs map[string]bool) error {
 	return nil
 }
 
-func (q *Queue) removeEmptyDirectory(d *os.File, name string) error {
+func (q *Queue) removeEmptyDirectory(d *os.File, name string, id Identity) error {
 	f, e := openChild(d, name, unix.O_DIRECTORY|unix.O_RDONLY, 0)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
 	if entries, err := f.Readdirnames(-1); err != nil || len(entries) > 0 {
+		return ErrConflict
+	}
+	v, e := reviewedEntry(f)
+	if e != nil || v.ID != id {
 		return ErrConflict
 	}
 	st, e := statFD(int(f.Fd()))

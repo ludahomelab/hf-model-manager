@@ -6,6 +6,24 @@ export async function imports(scan=false){
   main.replaceChildren(link('← Library','/library','textlink'),
     h('div','between pagehead',heading('Imports','Finish writing to /models/_import and close all clients before identifying files.'),
       button('Scan imports',()=>imports(true),'button primary','search')))
+  for(const pending of list.Pending||[]){
+    const recover=async Action=>{
+      if(!confirm('All clients closed? Confirm '+Action+' for '+pending.Folder+' and the listed paths.'))return
+      try{
+        await api('imports/recover',{Action,Folder:pending.Folder,Token:pending.Token,ClientsClosed:true})
+        await imports(true)
+      }catch(e){
+        await imports(false)
+        throw e
+      }
+    }
+    main.append(h('section','panel recoveryCard',
+      row(pill('Import interrupted','amber'),h('h3',null,pending.Folder)),
+      muted('Keep clients closed. Resume checks the saved files. If an upload changed, roll back before identifying again. Move conflicting entries aside first. After manifest publication only Resume is safe.'),
+      h('ul','faults',(pending.Moves||[]).map(move=>h('li',null,h('code','break',move)))),
+      row(!pending.RollingBack&&button('Resume import',()=>recover('resume'),'button primary'),
+        button('Roll back',()=>recover('rollback')))))
+  }
   if(list.Problem)main.append(h('div','message error',list.Problem))
   if(!list.Items?.length)main.append(muted('Scan to find folders, individual files and Hub cache snapshots.'))
   for(const item of list.Items||[]){
